@@ -23,6 +23,7 @@ pub mod snapshot;
 pub mod state;
 pub mod store;
 pub mod task;
+pub mod task_check;
 pub mod untrusted;
 pub mod usage_report;
 pub mod verify;

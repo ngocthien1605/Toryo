@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
-use super::checks::{parse_acceptance_ids, task_id};
 use super::state::Machine;
 use super::store::{self, NewTask, Store, TaskRow};
 use super::worktree::Worktree;
@@ -15,9 +14,6 @@ use crate::config::{data_dir, expand_vars, BuildEntry, Effective};
 use crate::git::{default_gitcmd, GitCmd, Loc};
 
 pub struct CreateArgs {
-    pub id: Option<String>,
-    pub repo: PathBuf,
-    pub file: PathBuf,
     pub base: Option<String>,
     pub max_fix_cycles: Option<u32>,
 }
@@ -450,48 +446,22 @@ impl Drop for Made<'_> {
     }
 }
 
-pub fn create(cfg: &Effective, store: &Store, a: CreateArgs) -> Result<TaskRow> {
-    let repo = std::path::absolute(&a.repo)?;
-    let file = if a.file.is_absolute() || a.file.exists() {
-        a.file.clone()
-    } else {
-        repo.join(&a.file)
-    };
-    let file = std::path::absolute(&file)?;
-    let text = crate::textfile::read_text(&file)?;
-    let ac = parse_acceptance_ids(&text)?;
-    // M17-A2 (AC-5): `## Proof exempt` is checked now; the TASK.md snapshot freezes it
-    super::redgreen::parse_proof_exempt(&text, &ac)?;
-    let id = task_id(&text, &file, a.id.as_deref());
-    valid_task_id(&id)?;
-    if !id
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        bail!("task id `{id}` may only contain letters, digits, `-` and `_`");
-    }
-    let title = text
-        .lines()
-        .find(|l| l.starts_with("# "))
-        .map(|l| l.trim_start_matches("# ").trim().to_string())
-        .unwrap_or_else(|| id.clone());
-    let (planner, implementers, reviewer) = roles(cfg)?;
-    machine_admission(cfg)?;
+pub fn create(c: &super::task_check::Checked, store: &Store, a: CreateArgs) -> Result<TaskRow> {
+    // M19-A3 (AC-4): everything `task check` checks was checked by the caller ([`Checked`])
+    let cfg = &c.cfg;
+    let (repo, file, text, id) = (c.repo.clone(), c.file.clone(), c.text.clone(), c.id.clone());
+    let (title, ac) = (c.title.clone(), c.acceptance_ids.clone());
+    let (planner, implementers, reviewer) = (
+        c.planner.clone(),
+        c.implementers.clone(),
+        c.reviewer.clone(),
+    );
     let machine = new_machine(cfg, a.max_fix_cycles)?;
 
     let g = task_git(cfg, &repo)?;
     // R36/R45 admission: the verify boundary must be available before anything is created
     super::verify::probe(cfg)?;
-    // R59 admission: a `tool: xpp` command needs MSBuild and the five CI/CD packages here
-    super::xpp::for_config(cfg)?;
     let repol = Loc::Discover(repo.clone());
-    if !g
-        .output(&repol, true, &["rev-parse", "--git-dir"])?
-        .status
-        .success()
-    {
-        bail!("{} is not a Git repository", repo.display());
-    }
     // M12-08 (X19): `--base`, else `project.base_branch` when the file sets it (a branch that
     // does not exist is an error naming the key), else the checked-out branch, as before
     let checked_out = g.run_str(&repol, true, &["rev-parse", "--abbrev-ref", "HEAD"])?;
@@ -562,48 +532,21 @@ pub fn create(cfg: &Effective, store: &Store, a: CreateArgs) -> Result<TaskRow> 
         let kind_of = |p: &str| tree.get(&super::xpp::tree_key(p)).copied();
         super::xpp::check_repo(cfg, &place, &kind_of)?;
     }
-    let t = id.clone();
-    if store.call(move |tx| Ok(store::get_task(tx, &t).is_ok()))? {
-        bail!("task {id} already exists (`toryo task show {id}`)");
-    }
-    // R23-17: Windows file names ignore case — `a-1` would share the lock file, the run store
-    // and the worktree of a task `A-1`
-    let t = id.clone();
-    if let Some(other) = store.read(move |tx| store::task_id_in_other_case(tx, &t))? {
-        bail!(
-            "task {other} already exists and `{id}` differs from it only in case — they would share a lock file, a run store and a worktree on Windows; use another --id"
-        );
-    }
     let rs = run_store_dir(&id);
-    if rs.exists() {
-        bail!(
-            "run store {} already exists — remove it or use another --id",
-            rs.display()
-        );
-    }
     let wt_root = PathBuf::from(expand_vars(&cfg.repo.project.worktrees_root)?);
     let wt = wt_root.join(&id);
-    if wt.exists() {
-        bail!(
-            "worktree {} already exists — use another --id",
-            wt.display()
-        );
-    }
     let branch = format!("toryo/{id}");
-    if g.output(
-        &repol,
-        true,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )?
-    .status
-    .success()
-    {
-        bail!("branch {branch} already exists in {}", repo.display());
+    // M19-A3: the run store, the worktree and the branch were free when they were checked
+    // (`task check`'s `task_exists`); checked again here, at the last moment before they are made
+    if rs.exists() || wt.exists() {
+        bail!(
+            "task_exists: {} — use another --id",
+            if rs.exists() {
+                rs.display()
+            } else {
+                wt.display()
+            }
+        );
     }
 
     // M13-11 (X28): every refusal is above this line — nothing has been made yet. From here

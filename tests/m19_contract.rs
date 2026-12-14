@@ -118,3 +118,162 @@ fn m19_ac02_every_json_document_carries_contract_1() {
         assert_eq!(doc(args)["contract"], 1, "{args:?}");
     }
 }
+
+/// `toryo … task check|create <args> --json` in the fixture → (exit code, stdout, stderr).
+#[cfg(feature = "m0-kit")]
+fn json_cmd(env: &common::Env, args: &[&str]) -> (i32, String, String) {
+    let mut all = vec!["--color", "never"];
+    all.extend_from_slice(args);
+    all.push("--json");
+    let o = common::command(env, &all, &[]).output().unwrap();
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).to_string(),
+        String::from_utf8_lossy(&o.stderr).to_string(),
+    )
+}
+
+/// What a task id leaves behind: a row, a run store, a worktree, a branch (and the database).
+#[cfg(feature = "m0-kit")]
+fn traces(env: &common::Env, id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if env.data.join("toryo.db").exists() {
+        let i = id.to_string();
+        if common::db(env)
+            .call(move |tx| Ok(toryo::engine::store::get_task(tx, &i).is_ok()))
+            .unwrap()
+        {
+            out.push("row".into());
+        }
+    }
+    if env.data.join("runs").join(id).exists() {
+        out.push("run store".into());
+    }
+    if common::wt(env, id).exists() {
+        out.push("worktree".into());
+    }
+    if !common::git(&env.repo, &["branch", "--list", &format!("toryo/{id}")])
+        .trim()
+        .is_empty()
+    {
+        out.push("branch".into());
+    }
+    out
+}
+
+/// AC-4 (contract §1.2): a passing `task check` prints the §1.2 document and makes nothing — no
+/// run store, worktree, branch, row, and not even the task database when there was none.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac04_task_check_passes_and_creates_nothing() {
+    let env = common::setup("codex-openai");
+    let (code, out, err) = json_cmd(
+        &env,
+        &["task", "check", "--file", "TASK.md", "--id", "CK-1"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = one_doc(&out);
+    assert_eq!(v["contract"], 1);
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["id"], "CK-1");
+    assert!(v["title"].as_str().is_some_and(|t| !t.is_empty()), "{v}");
+    assert_eq!(
+        v["acceptance_ids"],
+        serde_json::json!(["AC-1", "AC-2", "AC-3"])
+    );
+    assert_eq!(v["attachments"], serde_json::json!([]));
+    assert_eq!(
+        v["seats"],
+        serde_json::json!({"planner": "claude-max", "implementer": "codex-openai", "reviewer": "claude-max"})
+    );
+    assert_eq!(v["plan_gate"], "human");
+    assert!(v["warnings"].is_array(), "{v}");
+    assert!(
+        traces(&env, "CK-1").is_empty(),
+        "{:?}",
+        traces(&env, "CK-1")
+    );
+    assert!(
+        !env.data.join("toryo.db").exists(),
+        "task check made the database"
+    );
+    // human lines go to stderr
+    assert!(err.contains("check passed: CK-1"), "{err}");
+}
+
+/// The refusal fixtures of `task check` and `task create`: (name, extra args, class, words).
+#[cfg(feature = "m0-kit")]
+fn refusals(env: &common::Env) -> Vec<(&'static str, Vec<String>, &'static str, &'static str)> {
+    std::fs::write(
+        env.root.join("NOAC.md"),
+        "# NA-1 — no criteria\n\nNothing.\n",
+    )
+    .unwrap();
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    vec![
+        (
+            "no acceptance criteria",
+            s(&["--file", "NOAC.md", "--id", "NA-1"]),
+            "task_file",
+            "",
+        ),
+        (
+            "missing task file",
+            s(&["--file", "NOPE.md", "--id", "NF-1"]),
+            "task_file",
+            "",
+        ),
+        (
+            "bad id",
+            s(&["--file", "TASK.md", "--id", "a..b"]),
+            "task_id",
+            "is not a task id",
+        ),
+        (
+            "existing id",
+            s(&["--file", "TASK.md", "--id", "EX-1"]),
+            "task_exists",
+            "already exists",
+        ),
+    ]
+}
+
+/// AC-4, edge case 16: each refusal fixture gives its class; a refused check makes nothing.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ec16_task_check_refusals_have_their_class() {
+    let env = common::setup("codex-openai");
+    common::create(&env, "EX-1");
+    for (name, args, class, words) in refusals(&env) {
+        let mut a = vec!["task", "check"];
+        a.extend(args.iter().map(String::as_str));
+        let (code, out, err) = json_cmd(&env, &a);
+        assert_eq!(code, 1, "{name}: {err}");
+        let v = one_doc(&out);
+        assert_eq!(v["contract"], 1, "{name}");
+        assert_eq!(v["ok"], false, "{name}");
+        let p = v["problems"].as_array().unwrap();
+        assert!(
+            p.iter()
+                .any(|p| p["class"] == class
+                    && p["message"].as_str().is_some_and(|m| m.contains(words))),
+            "{name}: no `{class}` problem with `{words}`: {v}"
+        );
+    }
+    assert!(traces(&env, "NA-1").is_empty() && traces(&env, "NF-1").is_empty());
+}
+
+/// AC-4: a configuration that does not load is class `config`.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac04_a_broken_configuration_is_class_config() {
+    let env = common::setup("codex-openai");
+    std::fs::write(&env.config, "version: 1\nnot: [valid\n").unwrap();
+    let (code, out, err) = json_cmd(
+        &env,
+        &["task", "check", "--file", "TASK.md", "--id", "BC-1"],
+    );
+    assert_eq!(code, 1, "{err}");
+    let v = one_doc(&out);
+    assert_eq!(v["problems"][0]["class"], "config", "{v}");
+}

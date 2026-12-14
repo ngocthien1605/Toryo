@@ -21,7 +21,8 @@ edge case → test tables, and the owner's manual checks.
 | Task | Commit | Tests | Next |
 |---|---|---|---|
 | A1 `contract --json`, version 0.13.0 | `c3aa126` | `m19_contract::m19_ac01_*`, `m19_ec20_*`, `contract::tests` (3) | A2 |
-| A2 `"contract": 1` in status, task list, task show, doctor (object), dashboard, usage, config show | see `git log --grep M19-A2` | `m19_contract::m19_ac02_every_json_document_carries_contract_1`; changed: `m10_views::status_and_show_print_one_json_document` (empty document), `m11_trust::the_machine_verify_root_wins_and_doctor_shows_its_origin` (`checks`) | A3 |
+| A2 `"contract": 1` in status, task list, task show, doctor (object), dashboard, usage, config show | `2a8f33d` | `m19_contract::m19_ac02_every_json_document_carries_contract_1`; changed: `m10_views::status_and_show_print_one_json_document` (empty document), `m11_trust::the_machine_verify_root_wins_and_doctor_shows_its_origin` (`checks`) | A3 |
+| A3 shared validation `engine::task_check::check`, `task check` | see `git log --grep M19-A3` | `m19_contract::m19_ac04_task_check_passes_and_creates_nothing`, `m19_ec16_task_check_refusals_have_their_class`, `m19_ac04_a_broken_configuration_is_class_config` | A4 |
 
 ## Decided without the owner
 
@@ -34,6 +35,14 @@ edge case → test tables, and the owner's manual checks.
   --json`, `usage --json` and `config show --json` carry it too. `watch --json` prints the event lines of
   `events.jsonl` (JSON Lines, not one document) and is left as it is; `task config` prints the frozen
   configuration (no `--json` flag) and is left as it is.
+
+- **XD (what `task check` leaves out):** it does not run the verify-boundary probe (`verify::probe`
+  writes and removes a scratch folder under `verify_root`) — `create` still runs it; it opens the task
+  database only when it exists (`task check` on a fresh machine makes no `toryo.db`). A Git repository that
+  is not one, the repository's filter drivers (R37), the verify floor, environment gates, roles and
+  `tool: xpp` are checked (class `config`).
+- **XE (problem class of what is not named):** a refusal that is none of the contract's named classes (the
+  configuration, the Git repository, the database) is class `config`.
 
 ## Contract proposals
 

@@ -21,6 +21,7 @@ use toryo::engine::runner::{
 use toryo::engine::snapshot;
 use toryo::engine::store::{self, Store, TaskRow};
 use toryo::engine::task::{self, frozen_config, CreateArgs};
+use toryo::engine::task_check;
 use toryo::engine::views::{self, TaskFacts};
 use toryo::engine::worktree::Worktree;
 use toryo::engine::{GateKind, PipelineEvent, PipelineState};
@@ -98,6 +99,22 @@ impl DriveArgs {
 
 #[derive(Subcommand)]
 pub enum TaskCmd {
+    /// Validate a task without creating it (contract §1.2): everything `task create` checks
+    /// before it makes anything. Creates nothing: no run store, worktree, branch or row.
+    Check {
+        /// The task file (`# ID — title`, `## Acceptance criteria` with `- AC-1: …`)
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        /// The Git repository (default: `project.root` of toryo.yaml)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// One JSON document on stdout: `{ "contract", "ok", … }` or `{ "contract", "ok": false,
+        /// "problems": [ … ] }`; human lines go to stderr
+        #[arg(long)]
+        json: bool,
+    },
     /// Snapshot TASK.md, freeze the config, create the worktree + branch `toryo/<id>`.
     Create {
         /// The task file (`# ID — title`, `## Acceptance criteria` with `- AC-1: …`)
@@ -451,6 +468,20 @@ fn drive_inner(
 
 pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
     match cmd {
+        TaskCmd::Check {
+            file,
+            id,
+            repo,
+            json,
+        } => task_check(
+            cli,
+            &task_check::Request {
+                file: file.clone(),
+                id: id.clone(),
+                repo: repo.clone(),
+            },
+            *json,
+        ),
         TaskCmd::Create {
             file,
             id,
@@ -458,37 +489,22 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             base,
             max_fix_cycles,
         } => {
-            let cfg = load_config(cli)?;
-            let root = PathBuf::from(toryo::config::expand_vars(&cfg.repo.project.root)?);
-            let repo = match repo {
-                // M11-R8: the org chart was validated from project.root, but instructions,
-                // culture and skills are read from the task's repository — they must be one
-                Some(r)
-                    if cfg.team.is_some()
-                        && (std::fs::canonicalize(r).ok() != std::fs::canonicalize(&root).ok()
-                            || !r.is_dir()) =>
-                {
-                    bail!(
-                        "task create --repo {}: in org chart mode the task's repository must be project.root ({}) — the org chart, the role files and the skills are read from it; change project.root in {} or leave --repo out",
-                        r.display(),
-                        root.display(),
-                        cfg.repo_path.display()
-                    );
-                }
-                Some(r) => r.clone(),
-                None => root,
+            let req = task_check::Request {
+                file: file.clone(),
+                id: id.clone(),
+                repo: repo.clone(),
             };
             let st = store()?;
+            // M19-A3 (AC-4): the validation of `task check`, first
+            let checked = task_check::check(load_config(cli), Some(&st), &req)
+                .map_err(|p| task_check::problems_error(&p))?;
             // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
             // takes back what was made (the second one ends the process, as in X29)
             lock::catch_interrupt();
             let t = task::create(
-                &cfg,
+                &checked,
                 &st,
                 CreateArgs {
-                    id: id.clone(),
-                    repo,
-                    file: file.clone(),
                     base: base.clone(),
                     max_fix_cycles: *max_fix_cycles,
                 },
@@ -607,6 +623,43 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 toryo::errln!("the candidates' branches are kept: {}", branches.join(", "));
             }
             Ok(0)
+        }
+    }
+}
+
+/// `toryo task check` (M19-A3, contract §1.2): the validation of `task create`, nothing made.
+/// The task database is opened only when it exists (no task can exist without it).
+fn task_check(cli: &Cli, req: &task_check::Request, json: bool) -> Result<i32> {
+    let db = toryo::engine::store::default_db_path();
+    let st = if db.exists() { Some(store()?) } else { None };
+    match task_check::check(load_config(cli), st.as_ref(), req) {
+        Ok(c) => {
+            for w in &c.warnings {
+                toryo::errln!("note: {w}");
+            }
+            toryo::errln!(
+                "check passed: {} — {} · {} acceptance criteria {:?}\n  planner {} · implementer {} · reviewer {} · plan gate human",
+                c.id,
+                c.title,
+                c.acceptance_ids.len(),
+                c.acceptance_ids,
+                c.planner,
+                c.implementers.join(" → (fallback) "),
+                c.reviewer
+            );
+            if json {
+                print_json(&c.check_json())?;
+            }
+            Ok(0)
+        }
+        Err(problems) => {
+            for p in &problems {
+                toryo::errln!("{p}");
+            }
+            if json {
+                print_json(&toryo::contract::problems_document(&problems))?;
+            }
+            Ok(toryo::contract::EXIT_ERROR)
         }
     }
 }

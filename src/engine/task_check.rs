@@ -1,0 +1,345 @@
+//! M19-A3 (AC-4, contract §1.2): the one validation of a new task, shared by `toryo task check`
+//! (validates, creates nothing) and `toryo task create` (validates first, then makes the task), so
+//! the two cannot drift. Every refusal is a [`Problem`] with its class; as many problems as can be
+//! found are reported at once.
+//!
+//! What it checks: the TASK.md parse (title, acceptance ids, `## Proof exempt`), the task id and
+//! that no task, run store, worktree or branch of that id exists, the configuration load and this
+//! machine's admission of it (roles and profiles, the verify floor, environment gates, the
+//! repository's Git filters, a `tool: xpp` toolchain). What it does not do: create anything, probe
+//! the verify boundary (the probe writes a scratch folder), or the base-commit checks (they stay in
+//! `create`).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Result};
+use serde_json::{json, Value};
+
+use super::checks::{parse_acceptance_ids, task_id};
+use super::store::{self, Store};
+use super::task::{machine_admission, roles, run_store_dir, task_git, valid_task_id};
+use crate::config::{expand_vars, Effective};
+use crate::contract::{Problem, ProblemClass as C};
+use crate::git::Loc;
+
+/// What a `task check` / `task create` asks for (the shared flags of contract §1.2 / §1.3).
+#[derive(Debug, Clone, Default)]
+pub struct Request {
+    pub file: PathBuf,
+    pub id: Option<String>,
+    /// `--repo`; `None`: `project.root` of the configuration.
+    pub repo: Option<PathBuf>,
+}
+
+/// A request that passed: everything `create` needs.
+#[derive(Debug, Clone)]
+pub struct Checked {
+    pub id: String,
+    pub title: String,
+    /// The TASK.md text, as read (the snapshot `create` freezes).
+    pub text: String,
+    /// The TASK.md path, absolute.
+    pub file: PathBuf,
+    /// The task's repository, absolute.
+    pub repo: PathBuf,
+    pub acceptance_ids: Vec<String>,
+    /// The effective configuration the task is frozen with.
+    pub cfg: Effective,
+    pub planner: String,
+    /// The implementer chain: primary first, then the fallbacks (R49).
+    pub implementers: Vec<String>,
+    pub reviewer: String,
+    /// Toryo's own notes that do not refuse (contract §1.2 `warnings`).
+    pub warnings: Vec<String>,
+}
+
+impl Checked {
+    /// `{"planner", "implementer", "reviewer"}`: the effective profile of each seat (contract §1.2).
+    pub fn seats_json(&self) -> Value {
+        json!({
+            "planner": self.planner,
+            "implementer": self.implementers.first(),
+            "reviewer": self.reviewer,
+        })
+    }
+
+    /// The document of a passing `task check` (contract §1.2).
+    pub fn check_json(&self) -> Value {
+        json!({
+            "contract": crate::contract::CONTRACT,
+            "ok": true,
+            "id": self.id,
+            "title": self.title,
+            "acceptance_ids": self.acceptance_ids,
+            "attachments": [],
+            "seats": self.seats_json(),
+            "plan_gate": "human",
+            "warnings": self.warnings,
+        })
+    }
+}
+
+/// A problem of class `class` from an error, in Toryo's words (the whole chain).
+fn problem(class: C, e: &anyhow::Error) -> Problem {
+    Problem::new(class, format!("{e:#}"))
+}
+
+/// The repository of the task: `--repo`, else `project.root`. In org chart mode they must be one
+/// (M11-R8: the org chart, the role files and the skills are read from `project.root`).
+fn repo_of(cfg: &Effective, given: Option<&Path>) -> Result<PathBuf> {
+    let root = PathBuf::from(expand_vars(&cfg.repo.project.root)?);
+    match given {
+        Some(r)
+            if cfg.team.is_some()
+                && (std::fs::canonicalize(r).ok() != std::fs::canonicalize(&root).ok()
+                    || !r.is_dir()) =>
+        {
+            bail!(
+                "task create --repo {}: in org chart mode the task's repository must be project.root ({}) — the org chart, the role files and the skills are read from it; change project.root in {} or leave --repo out",
+                r.display(),
+                root.display(),
+                cfg.repo_path.display()
+            );
+        }
+        Some(r) => Ok(r.to_path_buf()),
+        None => Ok(root),
+    }
+}
+
+/// The TASK.md path: absolute, or as given when it exists from here, else inside the repository.
+fn task_file(file: &Path, repo: Option<&Path>) -> Result<PathBuf> {
+    let f = match repo {
+        Some(r) if !(file.is_absolute() || file.exists()) => r.join(file),
+        _ => file.to_path_buf(),
+    };
+    Ok(std::path::absolute(f)?)
+}
+
+/// The parsed TASK.md: (text, acceptance ids, title or `None`).
+fn parse_task(file: &Path) -> Result<(String, Vec<String>, Option<String>)> {
+    let text = crate::textfile::read_text(file)?;
+    let ac = parse_acceptance_ids(&text)?;
+    // M17-A2 (AC-5): `## Proof exempt` is checked now; the TASK.md snapshot freezes it
+    super::redgreen::parse_proof_exempt(&text, &ac)?;
+    let title = text
+        .lines()
+        .find(|l| l.starts_with("# "))
+        .map(|l| l.trim_start_matches("# ").trim().to_string());
+    Ok((text, ac, title))
+}
+
+/// The task id rules (M12-12 (c), M13-14, and `task create`'s narrower set).
+fn id_problem(id: &str) -> Option<Problem> {
+    if let Err(e) = valid_task_id(id) {
+        return Some(problem(C::TaskId, &e));
+    }
+    if !id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Some(Problem::new(
+            C::TaskId,
+            format!("task id `{id}` may only contain letters, digits, `-` and `_`"),
+        ));
+    }
+    None
+}
+
+/// What already holds the id `id`: a task row (also in another case, R23-17), its run store.
+fn exists_in_store(store: Option<&Store>, id: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if let Some(st) = store {
+        let i = id.to_string();
+        if st.read(move |tx| Ok(store::get_task(tx, &i).is_ok()))? {
+            out.push(format!("task {id} already exists (`toryo task show {id}`)"));
+        } else {
+            let i = id.to_string();
+            if let Some(other) = st.read(move |tx| store::task_id_in_other_case(tx, &i))? {
+                out.push(format!(
+                    "task {other} already exists and `{id}` differs from it only in case — they would share a lock file, a run store and a worktree on Windows; use another --id"
+                ));
+            }
+        }
+    }
+    let rs = run_store_dir(id);
+    if rs.exists() {
+        out.push(format!(
+            "run store {} already exists — remove it or use another --id",
+            rs.display()
+        ));
+    }
+    Ok(out)
+}
+
+/// What already holds the id in the repository: the worktree folder, the branch `toryo/<id>`.
+fn exists_in_repo(cfg: &Effective, repo: &Path, id: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let wt = PathBuf::from(expand_vars(&cfg.repo.project.worktrees_root)?).join(id);
+    if wt.exists() {
+        out.push(format!(
+            "worktree {} already exists — use another --id",
+            wt.display()
+        ));
+    }
+    let g = task_git(cfg, repo)?;
+    let repol = Loc::Discover(repo.to_path_buf());
+    if !g
+        .output(&repol, true, &["rev-parse", "--git-dir"])?
+        .status
+        .success()
+    {
+        bail!("{} is not a Git repository", repo.display());
+    }
+    let branch = format!("toryo/{id}");
+    if g.output(
+        &repol,
+        true,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?
+    .status
+    .success()
+    {
+        out.push(format!(
+            "branch {branch} already exists in {}",
+            repo.display()
+        ));
+    }
+    Ok(out)
+}
+
+/// The shared validation (AC-4). `cfg`: the configuration load's result (its error is a
+/// `config` problem). `store`: the task database, `None` when there is none yet (no task can
+/// exist then). Nothing is created.
+pub fn check(
+    cfg: Result<Effective>,
+    store: Option<&Store>,
+    req: &Request,
+) -> std::result::Result<Checked, Vec<Problem>> {
+    let mut problems = Vec::new();
+    let cfg = match cfg {
+        Ok(c) => Some(c),
+        Err(e) => {
+            problems.push(problem(C::Config, &e));
+            None
+        }
+    };
+    // the repository: needed to find a relative TASK.md and for the repository checks
+    let repo = match &cfg {
+        Some(c) => {
+            match repo_of(c, req.repo.as_deref()).and_then(|r| Ok(std::path::absolute(r)?)) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    problems.push(problem(C::Config, &e));
+                    None
+                }
+            }
+        }
+        None => req
+            .repo
+            .as_deref()
+            .and_then(|r| std::path::absolute(r).ok()),
+    };
+    // the task file
+    let file = task_file(&req.file, repo.as_deref());
+    let parsed = match &file {
+        Ok(f) => parse_task(f).map_err(|e| problem(C::TaskFile, &e)),
+        Err(e) => Err(problem(C::TaskFile, e)),
+    };
+    let (text, ac, title) = match parsed {
+        Ok(p) => (Some(p.0), p.1, p.2),
+        Err(p) => {
+            problems.push(p);
+            (None, Vec::new(), None)
+        }
+    };
+    // the id: from --id, else the TASK.md heading, else the file name
+    let id = match (&text, &file) {
+        (Some(t), Ok(f)) => Some(task_id(t, f, req.id.as_deref())),
+        _ => req.id.clone(),
+    };
+    let mut id_ok = false;
+    if let Some(id) = &id {
+        match id_problem(id) {
+            Some(p) => problems.push(p),
+            None => id_ok = true,
+        }
+    }
+    if let (true, Some(id)) = (id_ok, &id) {
+        match exists_in_store(store, id) {
+            Ok(found) => problems.extend(found.into_iter().map(|m| Problem::new(C::TaskExists, m))),
+            Err(e) => problems.push(problem(C::Config, &e)),
+        }
+    }
+    // the configuration on this machine
+    let mut seats = None;
+    let mut warnings = Vec::new();
+    if let Some(c) = &cfg {
+        match roles(c) {
+            Ok(r) => seats = Some(r),
+            Err(e) => problems.push(problem(C::Config, &e)),
+        }
+        if let Err(e) = machine_admission(c) {
+            problems.push(problem(C::Config, &e));
+        }
+        // R59 admission: a `tool: xpp` command needs MSBuild and the CI/CD packages here
+        if let Err(e) = super::xpp::for_config(c) {
+            problems.push(problem(C::Config, &e));
+        }
+        if let Err(e) = super::task::new_machine(c, None) {
+            problems.push(problem(C::Config, &e));
+        }
+        for key in c.keys_without_effect() {
+            warnings.push(Effective::no_effect_line(key));
+        }
+        if let (Some(r), true, Some(id)) = (&repo, id_ok, &id) {
+            match exists_in_repo(c, r, id) {
+                Ok(found) => {
+                    problems.extend(found.into_iter().map(|m| Problem::new(C::TaskExists, m)))
+                }
+                Err(e) => problems.push(problem(C::Config, &e)),
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    let (
+        Some(cfg),
+        Some(repo),
+        Ok(file),
+        Some(text),
+        Some(id),
+        Some((planner, implementers, reviewer)),
+    ) = (cfg, repo, file, text, id, seats)
+    else {
+        // every missing part above pushed its problem
+        return Err(vec![Problem::new(
+            C::Config,
+            "the request could not be checked",
+        )]);
+    };
+    Ok(Checked {
+        title: title.unwrap_or_else(|| id.clone()),
+        id,
+        text,
+        file,
+        repo,
+        acceptance_ids: ac,
+        cfg,
+        planner,
+        implementers,
+        reviewer,
+        warnings,
+    })
+}
+
+/// The problems as one error (for the callers that print text): one line each.
+pub fn problems_error(problems: &[Problem]) -> anyhow::Error {
+    let lines: Vec<String> = problems.iter().map(|p| p.message.clone()).collect();
+    anyhow::anyhow!("{}", lines.join("\n"))
+}
