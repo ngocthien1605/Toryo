@@ -164,6 +164,17 @@ impl CliSession {
                     }
                 };
                 l.mode = self.claude_mode;
+                // M19-B5 (D-2, AC-9): the attachments folder, the only extra `--add-dir`
+                l.attachments_dir = match super::attach::claude_dir(attachments) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        return Ok(Launch {
+                            args: l.argv().1,
+                            prompt: prompt.to_string(),
+                            refused: vec![format!("{e:#}")],
+                        })
+                    }
+                };
                 l.json_schema = self.req.schema.clone();
                 l.context_file = self.req.context_file.clone();
                 l.model = model;

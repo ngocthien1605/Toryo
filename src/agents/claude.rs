@@ -43,6 +43,9 @@ pub struct ClaudeLaunch {
     /// Pass the run store as `--add-dir`. Off for the Implementer: every working directory is
     /// writable under `acceptEdits`, and the run store (TASK.md, PLAN.md) must stay read-only.
     pub add_run_store: bool,
+    /// M19-B5 (D-2, AC-9): the task's attachments folder (`<run store>/attachments`), the only
+    /// extra `--add-dir` — also for the Implementer, who still gets no other run-store access (R49).
+    pub attachments_dir: Option<PathBuf>,
     /// M0 diagnostics only: flags to drop / extra args to append, recorded in the capture.
     pub drop_flags: Vec<String>,
     pub extra_args: Vec<String>,
@@ -63,6 +66,7 @@ impl ClaudeLaunch {
             allowed_tools: None,
             permission_mode: "dontAsk".into(),
             add_run_store: true,
+            attachments_dir: None,
             drop_flags: Vec::new(),
             extra_args: Vec::new(),
         }
@@ -108,6 +112,9 @@ impl ClaudeLaunch {
         a.extend(["--settings".into(), r#"{"disableAllHooks":true}"#.into()]);
         if self.add_run_store || self.mode == LaunchMode::CwdRunStore {
             a.extend(["--add-dir".into(), add_dir.display().to_string()]);
+        }
+        if let Some(d) = &self.attachments_dir {
+            a.extend(["--add-dir".into(), d.display().to_string()]);
         }
         a.extend([
             "--output-format".into(),
@@ -641,6 +648,31 @@ mod tests {
         assert!(s.contains("--tools Read,Grep,Glob,Edit,Write --allowedTools Read,Grep,Glob "));
         assert!(!s.contains("Bash") && !s.contains("PowerShell"));
         assert!(s.contains("--disallowedTools mcp__* --strict-mcp-config"));
+    }
+
+    /// M19-B5 (AC-9): the attachments folder is one more `--add-dir`, the only one of the
+    /// Implementer (R49: no other run-store access); a read-only role keeps its run store.
+    #[test]
+    fn the_attachments_folder_is_the_only_extra_add_dir() {
+        let dir = PathBuf::from(r"C:\Users\Thi Nguyen\.toryo\runs\T-1\attachments");
+        let mut l = ClaudeLaunch::implementer("claude.exe".into(), "W".into());
+        l.attachments_dir = Some(dir.clone());
+        let (_, a) = l.argv();
+        let dirs: Vec<&String> = a
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i > 0 && a[i - 1] == "--add-dir")
+            .map(|(_, x)| x)
+            .collect();
+        assert_eq!(dirs, vec![&dir.display().to_string()], "{a:?}");
+        let mut r = ClaudeLaunch::read_only("claude.exe".into(), "W".into(), "R".into());
+        r.attachments_dir = Some(dir.clone());
+        let (_, a) = r.argv();
+        let s = a.join(" ");
+        assert!(
+            s.contains(&format!("--add-dir R --add-dir {}", dir.display())),
+            "{s}"
+        );
     }
 
     #[test]
