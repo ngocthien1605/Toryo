@@ -520,7 +520,7 @@ mod tests {
     /// M19-B4 (AC-8, edge cases 3, 7): one `--image=<path>` element per attachment, before `-`;
     /// a Windows path with spaces, Japanese and `%` stays one element; none on `exec resume`.
     #[test]
-    fn images_come_before_stdin_on_a_fresh_exec_and_never_on_resume() {
+    fn m19_ec07_images_come_before_stdin_on_a_fresh_exec_and_never_on_resume() {
         let att = vec![
             std::path::PathBuf::from(
                 r"C:\Users\Thi Nguyen\データ 100%\runs\T-1\attachments\att-1.png",
