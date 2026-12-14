@@ -28,7 +28,8 @@ edge case → test tables, and the owner's manual checks.
 | B2 copy, manifest `attachments.json` (registered), `task show --json` | `4bc503d` | `m19_attachments::m19_ac06_*`, `m19_ec03_*` (copy), `m19_ec06_*`, `m19_ec21_*` (attachments), `m19_ec22_*` | B3 |
 | B3 `TurnInput.attachments`, `agents::attach` delivery, the fake records it | `b55469b` | `m19_attachments::m19_b3_the_fake_adapter_records_attachments_and_their_delivery`; `agents::attach::tests` (3) | B4 |
 | B4 Codex launch: `--image=<path>` before `-` on a fresh exec | `b8900db` | `agents::codex::tests::images_come_before_stdin_on_a_fresh_exec_and_never_on_resume`, `agents::attach::tests` | B5 |
-| B5 Claude launch: `--add-dir <run store>/attachments` | see `git log --grep M19-B5` | `agents::claude::tests::the_attachments_folder_is_the_only_extra_add_dir`, `agents::attach::tests::claude_gets_the_one_folder` | B6 |
+| B5 Claude launch: `--add-dir <run store>/attachments` | `aa88e2a` | `agents::claude::tests::the_attachments_folder_is_the_only_extra_add_dir`, `agents::attach::tests::claude_gets_the_one_folder` | B6 |
+| B6 | every agent turn receives the attachments; context section (note + path lines) counts against the budget | AC-7, AC-9, AC-11; EC 8, 9, 10, 13 | 1011 | see `git log --grep M19-B6` |
 
 ## Decided without the owner
 
@@ -49,6 +50,10 @@ edge case → test tables, and the owner's manual checks.
   `tool: xpp` are checked (class `config`).
 - **XE (problem class of what is not named):** a refusal that is none of the contract's named classes (the
   configuration, the Git repository, the database) is class `config`.
+- **XF (where the attachment paths go):** the untrusted note and the path lines live in the assembled context
+  (Claude: its appended system prompt; Codex: the prompt preamble), as a never-trimmed section at the end,
+  so they count against `context.budget_kb` (edge case 13) and reach every turn, correction turns included.
+  The images themselves never count. Codex gets the path lines too (for reference), besides `--image`.
 
 ## Contract proposals
 
