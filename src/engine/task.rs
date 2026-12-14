@@ -463,6 +463,11 @@ pub fn create(
         c.reviewer.clone(),
     );
     let machine = new_machine(cfg, a.max_fix_cycles)?;
+    if !c.attach.is_empty() {
+        bail!(
+            "--attach: `task create` does not take attachments yet (M19-B2) — nothing was created"
+        );
+    }
 
     let g = task_git(cfg, &repo)?;
     // R36/R45 admission: the verify boundary must be available before anything is created

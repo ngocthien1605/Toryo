@@ -110,6 +110,10 @@ pub enum TaskCmd {
         /// The Git repository (default: `project.root` of toryo.yaml)
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// A screenshot for every agent turn of the task (PNG or JPEG, at most 8, at most 10 MiB
+        /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
+        #[arg(long = "attach", value_name = "IMAGE")]
+        attach: Vec<PathBuf>,
         /// One JSON document on stdout: `{ "contract", "ok", … }` or `{ "contract", "ok": false,
         /// "problems": [ … ] }`; human lines go to stderr
         #[arg(long)]
@@ -125,6 +129,10 @@ pub enum TaskCmd {
         /// The Git repository (default: `project.root` of toryo.yaml)
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// A screenshot for every agent turn of the task (PNG or JPEG, at most 8, at most 10 MiB
+        /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
+        #[arg(long = "attach", value_name = "IMAGE")]
+        attach: Vec<PathBuf>,
         /// Base branch/commit (default: the repo's current branch)
         #[arg(long)]
         base: Option<String>,
@@ -476,6 +484,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             file,
             id,
             repo,
+            attach,
             json,
         } => task_check(
             cli,
@@ -483,6 +492,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 file: file.clone(),
                 id: id.clone(),
                 repo: repo.clone(),
+                attach: attach.clone(),
             },
             *json,
         ),
@@ -490,6 +500,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             file,
             id,
             repo,
+            attach,
             base,
             max_fix_cycles,
             json,
@@ -498,6 +509,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 file: file.clone(),
                 id: id.clone(),
                 repo: repo.clone(),
+                attach: attach.clone(),
             };
             task_create(cli, &req, base.clone(), *max_fix_cycles, *json)
         }

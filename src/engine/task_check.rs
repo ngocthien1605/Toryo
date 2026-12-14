@@ -29,6 +29,8 @@ pub struct Request {
     pub id: Option<String>,
     /// `--repo`; `None`: `project.root` of the configuration.
     pub repo: Option<PathBuf>,
+    /// `--attach`, in command-line order (M19-B1).
+    pub attach: Vec<PathBuf>,
 }
 
 /// A request that passed: everything `create` needs.
@@ -51,6 +53,10 @@ pub struct Checked {
     pub reviewer: String,
     /// Toryo's own notes that do not refuse (contract §1.2 `warnings`).
     pub warnings: Vec<String>,
+    /// The `--attach` paths, absolute, in order (M19-B1): `create` reads them again (edge case 22).
+    pub attach: Vec<PathBuf>,
+    /// What `check` found in them: the entries they would get.
+    pub attachments: Vec<super::attachments::Entry>,
 }
 
 impl Checked {
@@ -71,7 +77,7 @@ impl Checked {
             "id": self.id,
             "title": self.title,
             "acceptance_ids": self.acceptance_ids,
-            "attachments": [],
+            "attachments": self.attachments,
             "seats": self.seats_json(),
             "plan_gate": "human",
             "warnings": self.warnings,
@@ -275,9 +281,28 @@ pub fn check(
             Err(e) => problems.push(problem(C::Config, &e)),
         }
     }
+    // M19-B1 (AC-5, AC-8): the attachments
+    let mut warnings = Vec::new();
+    let attach: Vec<PathBuf> = req
+        .attach
+        .iter()
+        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+    let mut attachments = Vec::new();
+    match super::attachments::check(&attach) {
+        Ok((entries, w)) => {
+            attachments = entries;
+            warnings.extend(w);
+        }
+        Err(found) => problems.extend(found.into_iter().map(|m| Problem::new(C::Attachment, m))),
+    }
+    if let (false, true, Some(id)) = (attach.is_empty(), id_ok, &id) {
+        if let Some(m) = super::attachments::comma_problem(&run_store_dir(id)) {
+            problems.push(Problem::new(C::Attachment, m));
+        }
+    }
     // the configuration on this machine
     let mut seats = None;
-    let mut warnings = Vec::new();
     if let Some(c) = &cfg {
         match roles(c) {
             Ok(r) => seats = Some(r),
@@ -335,6 +360,8 @@ pub fn check(
         implementers,
         reviewer,
         warnings,
+        attach,
+        attachments,
     })
 }
 
