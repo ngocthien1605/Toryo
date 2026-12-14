@@ -866,6 +866,13 @@ impl<'a> Engine<'a> {
                 })?;
             }
         }
+        // M19 (AC-10): the task's attachments, re-hashed after the candidate's turn
+        if let Some(reason) = self.attachments_tampered(t)? {
+            let class = violation_class(&reason);
+            self.end_candidate_attempt(a, &r, AttemptStatus::Failed, Some(class), None)?;
+            self.escalate(class, reason)?;
+            return Ok(TurnEnd::Escalated);
+        }
         // R35 in the candidate's worktree, against its own baseline: escalates the task
         if let Some(reason) = self.candidate_protected(t, c)? {
             self.end_candidate_attempt(a, &r, AttemptStatus::Failed, Some(protect::REASON), None)?;
@@ -1280,7 +1287,7 @@ impl<'a> Engine<'a> {
             return Ok(None);
         }
         if let Some(reason) = self.protected_violation(t, false)? {
-            self.escalate_attempt(&a, protect::REASON.into(), reason)?;
+            self.escalate_attempt(&a, violation_class(&reason).into(), reason)?;
             return Ok(Some(Flow::Next));
         }
         let numstat = self.g.run_str(
@@ -1574,7 +1581,7 @@ impl<'a> Engine<'a> {
             // (it escalates the task), then what it wrote is put back (X32)
             if let Some(reason) = self.protected_violation(t, false)? {
                 let _ = undo_read_only_write(&wt, t, &a.id, &before);
-                self.escalate_attempt(&a, protect::REASON.into(), reason)?;
+                self.escalate_attempt(&a, violation_class(&reason).into(), reason)?;
                 return Ok(Compared::Ended(Flow::Next));
             }
             if let Some(u) = undo_read_only_write(&wt, t, &a.id, &before)? {

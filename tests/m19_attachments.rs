@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use common::m17::run_out;
 use common::*;
 use serde_json::{json, Value};
+use toryo::engine::PipelineState as St;
 
 /// A small PNG: the 8 magic bytes and a tail that makes each one distinct.
 fn png(tail: &str) -> Vec<u8> {
@@ -636,4 +637,91 @@ fn m19_ac07_goal_split_has_no_attach_option() {
     );
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("--attach"), "{err}");
+}
+
+// ── B7: the post-turn re-hash (AC-10) ──────────────────────────────────────────────────────────
+
+/// A run of task `id` (two attachments) where `who`'s turn does `step` to the attachment folder
+/// first → the task escalates `artifact_tampered`, naming `file`, and nothing runs after that turn.
+fn tampered_by(id: &str, who: &str, step: impl Fn(&Path) -> Value, file: &str) {
+    let env = setup("codex-openai");
+    let att = create_attached(&env, id);
+    let dir = Path::new(&att[0]).parent().unwrap().to_path_buf();
+    let mut turns = json!({
+        "planner": [turn(vec![plan()])],
+        "implementer": [turn(vec![write("src/Calculator.psm1", DIVIDE), implementation()])],
+        "reviewer": [turn(vec![approved()])],
+    });
+    let done = match who {
+        "planner" => plan(),
+        "implementer" => implementation(),
+        _ => approved(),
+    };
+    turns[who] = json!([turn(vec![step(&dir), done])]);
+    if who == "implementer" {
+        turns[who][0]["steps"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, write("src/Calculator.psm1", DIVIDE));
+    }
+    let s = script(&env, &format!("{id}.json"), turns);
+    let (code, err) = toryo(&env, &["run", id, "--yes", "--fake-agents", &s], &[]);
+    assert_eq!(code, 1, "{err}");
+    let t = task(&env, id);
+    assert_eq!(t.state, St::Escalated, "{err}");
+    assert_eq!(t.machine.reason_class(), Some("artifact_tampered"), "{err}");
+    let reason = t.machine.reason().unwrap();
+    assert!(reason.contains(file), "{reason}");
+    assert!(reason.contains("attachment"), "{reason}");
+    // nothing ran after the turn that tampered
+    let labels: Vec<String> = calls(&env, id)
+        .iter()
+        .filter_map(|c| c["label"].as_str().map(str::to_string))
+        .collect();
+    let last = labels.last().unwrap();
+    let stage = match who {
+        "planner" => "plan-",
+        "implementer" => "implement-",
+        _ => "review-",
+    };
+    assert!(last.starts_with(stage), "{labels:?}");
+}
+
+/// Edge case 11: the implementer deletes `att-1.png`.
+#[test]
+fn m19_ec11_an_agent_deletes_an_attachment() {
+    tampered_by(
+        "AT-11",
+        "implementer",
+        |d| json!({"kind":"delete_file","path": d.join("att-1.png").display().to_string()}),
+        "att-1.png",
+    );
+}
+
+/// Edge case 12: the planner (a read-only role) adds `att-9.png` to the folder.
+#[test]
+fn m19_ec12_an_agent_adds_a_file_to_the_attachments_folder() {
+    tampered_by(
+        "AT-12",
+        "planner",
+        |d| {
+            json!({"kind":"write_file","path": d.join("att-9.png").display().to_string(),
+                "content":"x","append":false})
+        },
+        "att-9.png",
+    );
+}
+
+/// AC-10: the reviewer overwrites `att-2.jpg`.
+#[test]
+fn m19_ac10_an_agent_changes_an_attachment() {
+    tampered_by(
+        "AT-10C",
+        "reviewer",
+        |d| {
+            json!({"kind":"write_file","path": d.join("att-2.jpg").display().to_string(),
+                "content":"changed","append":false})
+        },
+        "att-2.jpg",
+    );
 }

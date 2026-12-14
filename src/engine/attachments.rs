@@ -251,6 +251,80 @@ pub fn copy_into(
     Ok(m)
 }
 
+/// M19 (AC-10): the attachments folder of `run_store` against the frozen manifest `m`, after a
+/// turn — every listed file there, unchanged (re-hashed), and nothing else. `None`: intact.
+/// Otherwise the `artifact_tampered` reason, naming each attachment. A task without attachments
+/// (no folder) is intact; a folder that appears for it is not.
+pub fn tampered(run_store: &Path, task: &str, m: &Manifest) -> Option<String> {
+    let dir = dir_of(run_store);
+    let mut found: Vec<String> = Vec::new();
+    match std::fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !m.is_empty() {
+                found.push(format!("the folder {} was removed", dir.display()));
+            }
+        }
+        Err(e) => found.push(format!("the folder {} cannot be read: {e}", dir.display())),
+        Ok(md) if is_link(&md) || !md.is_dir() => found.push(format!(
+            "the folder {} was replaced (a link or a file)",
+            dir.display()
+        )),
+        Ok(_) => {
+            for e in &m.attachments {
+                let p = dir.join(&e.file);
+                let why = match std::fs::symlink_metadata(&p) {
+                    Err(x) if x.kind() == std::io::ErrorKind::NotFound => {
+                        Some("was removed".into())
+                    }
+                    Err(x) => Some(format!("cannot be read: {x}")),
+                    Ok(md) if is_link(&md) || !md.is_file() => {
+                        Some("was replaced (a link or a folder)".into())
+                    }
+                    Ok(_) => match std::fs::read(&p) {
+                        Err(x) => Some(format!("cannot be read: {x}")),
+                        Ok(b) if crate::engine::task::sha256_hex(&b) != e.sha256 => {
+                            Some("was changed".into())
+                        }
+                        Ok(_) => None,
+                    },
+                };
+                if let Some(why) = why {
+                    found.push(format!("attachment {} {why}", e.file));
+                }
+            }
+            let mut extra: Vec<String> = std::fs::read_dir(&dir)
+                .map(|d| {
+                    d.flatten()
+                        .map(|x| x.file_name().to_string_lossy().to_string())
+                        .filter(|n| !m.attachments.iter().any(|e| &e.file == n))
+                        .collect()
+                })
+                .unwrap_or_default();
+            extra.sort();
+            found.extend(
+                extra
+                    .into_iter()
+                    .map(|n| format!("attachment {n} was added")),
+            );
+        }
+    }
+    (!found.is_empty()).then(|| {
+        format!(
+            "artifact_tampered: {} of {task} (attachments.json lists {}) — the attachments are frozen at `task create`; restore them and `toryo resume {task}`, or cancel the task",
+            found.join("; "),
+            if m.is_empty() {
+                "none".to_string()
+            } else {
+                m.attachments
+                    .iter()
+                    .map(|e| e.file.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        )
+    })
+}
+
 /// The frozen manifest of a task: its registered `attachments` version, hash-checked; an empty
 /// one when the task has none (a task created before M19, or without `--attach`).
 pub fn manifest_of(
@@ -287,5 +361,52 @@ mod tests {
         assert!(comma_problem(Path::new(r"C:\Users\a,b\.toryo\runs\T-1")).is_some());
         assert!(comma_problem(Path::new(r"C:\Users\ab\.toryo\runs\T-1")).is_none());
         assert!(comma_problem(Path::new("/data/x,y/runs/T-1")).is_some());
+    }
+
+    /// AC-10: the re-hash — intact, removed, changed, added, and a folder for a task without
+    /// attachments; a task created before M19 (no folder, no manifest) is intact.
+    #[test]
+    fn m19_tampered_names_each_attachment() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rs = tmp.path().join("T-1");
+        let none = Manifest::default();
+        assert_eq!(tampered(&rs, "T-1", &none), None);
+        let src = tmp.path().join("a.png");
+        std::fs::write(&src, png()).unwrap();
+        let m = copy_into(&rs, &[src.clone(), src], &|| Ok(())).unwrap();
+        assert_eq!(tampered(&rs, "T-1", &m), None);
+        let dir = dir_of(&rs);
+        std::fs::write(dir.join("att-2.png"), b"other").unwrap();
+        std::fs::write(dir.join("att-9.png"), png()).unwrap();
+        let r = tampered(&rs, "T-1", &m).unwrap();
+        assert!(r.starts_with("artifact_tampered: "), "{r}");
+        assert!(r.contains("attachment att-2.png was changed"), "{r}");
+        assert!(r.contains("attachment att-9.png was added"), "{r}");
+        assert!(!r.contains("att-1.png was"), "{r}");
+        std::fs::remove_file(dir.join("att-1.png")).unwrap();
+        assert!(tampered(&rs, "T-1", &m)
+            .unwrap()
+            .contains("attachment att-1.png was removed"));
+        // a folder that appears for a task without attachments
+        assert!(tampered(&rs, "T-1", &none)
+            .unwrap()
+            .contains("att-9.png was added"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(tampered(&rs, "T-1", &m).unwrap().contains("was removed"));
+    }
+
+    /// AC-10: an attachment replaced by a link to an identical file is tampering all the same.
+    #[cfg(unix)]
+    #[test]
+    fn m19_a_link_in_place_of_an_attachment_is_tampering() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rs = tmp.path().join("T-1");
+        let src = tmp.path().join("a.png");
+        std::fs::write(&src, png()).unwrap();
+        let m = copy_into(&rs, std::slice::from_ref(&src), &|| Ok(())).unwrap();
+        let at = dir_of(&rs).join("att-1.png");
+        std::fs::remove_file(&at).unwrap();
+        std::os::unix::fs::symlink(&src, &at).unwrap();
+        assert!(tampered(&rs, "T-1", &m).unwrap().contains("was replaced"));
     }
 }

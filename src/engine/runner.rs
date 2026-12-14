@@ -487,7 +487,7 @@ impl<'a> Engine<'a> {
             // R35: nothing runs while protected state differs from the baseline in force
             if t.state.is_running() {
                 if let Some(reason) = self.protected_violation(&t, false)? {
-                    self.escalate(protect::REASON, reason)?;
+                    self.escalate(violation_class(&reason), reason)?;
                     continue;
                 }
             }
@@ -529,7 +529,13 @@ impl<'a> Engine<'a> {
     /// Implementer turn, where tracked protected changes go to the path policy instead.
     /// Changes the task may make (`## Allow protected`, tracked) never count. Returns the
     /// escalation reason.
+    ///
+    /// M19 (AC-10): the task's attachments are frozen state too — re-hashed here, after every
+    /// turn and before every stage; a change is `artifact_tampered` ([`violation_class`]).
     fn protected_violation(&self, t: &TaskRow, only_hard: bool) -> Result<Option<String>> {
+        if let Some(reason) = self.attachments_tampered(t)? {
+            return Ok(Some(reason));
+        }
         let c = protect::check(self.store, t, &self.g, &self.protect)?;
         let bad: Vec<&protect::Change> = c
             .changes
@@ -550,6 +556,16 @@ impl<'a> Engine<'a> {
             &bad,
             c.diff_path.as_deref(),
         )))
+    }
+
+    /// M19 (AC-10): the attachments against their registered manifest — a manifest that no
+    /// longer matches its registered SHA-256 is `artifact_tampered` too.
+    fn attachments_tampered(&self, t: &TaskRow) -> Result<Option<String>> {
+        match super::attachments::manifest_of(self.store, t) {
+            Ok(m) => Ok(super::attachments::tampered(&t.run_store, &t.id, &m)),
+            Err(e) if format!("{e:#}").starts_with("artifact_") => Ok(Some(format!("{e:#}"))),
+            Err(e) => Err(e),
+        }
     }
 
     // ── attempt helpers ──────────────────────────────────────────────────────────────
@@ -932,6 +948,16 @@ fn over_budget_reason(t: &TaskRow, reason: String) -> String {
 /// The class of an engine-made reason: its word before the first `:` (`artifact_tampered: …`).
 /// R23-12: only a snake_case word is a class; any other text (no colon, a sentence, nothing
 /// before the colon) is `default`, never a sentence-long class.
+/// M19 (AC-10): the escalation class of a [`Engine::protected_violation`] reason —
+/// `artifact_tampered` for the attachments (and their manifest), else the protected class.
+fn violation_class(reason: &str) -> &'static str {
+    if reason.starts_with("artifact_") {
+        super::state::EscalationClass::ArtifactTampered.as_str()
+    } else {
+        protect::REASON
+    }
+}
+
 fn reason_class(reason: &str, default: &str) -> String {
     reason
         .split_once(':')

@@ -29,7 +29,8 @@ edge case → test tables, and the owner's manual checks.
 | B3 `TurnInput.attachments`, `agents::attach` delivery, the fake records it | `b55469b` | `m19_attachments::m19_b3_the_fake_adapter_records_attachments_and_their_delivery`; `agents::attach::tests` (3) | B4 |
 | B4 Codex launch: `--image=<path>` before `-` on a fresh exec | `b8900db` | `agents::codex::tests::images_come_before_stdin_on_a_fresh_exec_and_never_on_resume`, `agents::attach::tests` | B5 |
 | B5 Claude launch: `--add-dir <run store>/attachments` | `aa88e2a` | `agents::claude::tests::the_attachments_folder_is_the_only_extra_add_dir`, `agents::attach::tests::claude_gets_the_one_folder` | B6 |
-| B6 | every agent turn receives the attachments; context section (note + path lines) counts against the budget | AC-7, AC-9, AC-11; EC 8, 9, 10, 13 | 1011 | see `git log --grep M19-B6` |
+| B6 every turn gets the attachments; context section (note + path lines) | `da97c42` | `m19_ec08_a_fix_cycle_in_a_fresh_codex_session_gets_the_images_again`, `m19_ec09_the_claude_fallback_gets_the_claude_delivery`, `m19_ec10_mixed_candidates_and_the_compare_turn_each_get_their_kinds_delivery`, `m19_ac07_goal_split_has_no_attach_option`, `context::tests::m19_ec13_path_lines_count_against_the_budget_and_images_do_not` (1011 passed) | B7 |
+| B7 post-turn re-hash of the attachments → `artifact_tampered` naming each one | see `git log --grep M19-B7` | `m19_ec11_an_agent_deletes_an_attachment`, `m19_ec12_an_agent_adds_a_file_to_the_attachments_folder`, `m19_ac10_an_agent_changes_an_attachment`, `attachments::tests::m19_tampered_names_each_attachment`, `m19_a_link_in_place_of_an_attachment_is_tampering` (1016 passed) | B8 |
 
 ## Decided without the owner
 
@@ -54,6 +55,12 @@ edge case → test tables, and the owner's manual checks.
   (Claude: its appended system prompt; Codex: the prompt preamble), as a never-trimmed section at the end,
   so they count against `context.budget_kb` (edge case 13) and reach every turn, correction turns included.
   The images themselves never count. Codex gets the path lines too (for reference), besides `--image`.
+- **XG (the re-hash is the guard, and where it runs):** Claude's permission mode may let it write into the
+  `--add-dir` folder, and Codex's sandbox may reach the run store; nothing stops the write, the re-hash
+  catches it. It runs inside the protected-state check (R35), so after every agent turn (plan, implement,
+  review, fix, each candidate, the compare turn), after verify, and before every stage of `run` and
+  `resume`. A changed, removed, added or link-replaced file, a removed or replaced folder, or a manifest that
+  no longer matches its registered SHA-256 escalates `artifact_tampered`; nothing is restored automatically.
 
 ## Contract proposals
 

@@ -43,6 +43,11 @@ pub enum FakeStep {
         #[serde(default)]
         append: bool,
     },
+    /// M19 (edge case 11): delete a file (relative to the session's cwd, or absolute) — an
+    /// agent that removes what it should not.
+    DeleteFile {
+        path: String,
+    },
     Usage {
         #[serde(default)]
         input: u64,
@@ -457,6 +462,13 @@ impl AgentSession for FakeSession {
                         std::fs::write(&p, content)
                     };
                     let _ = res;
+                    return Some(AgentEvent::ToolActivity {
+                        name: "file_change".into(),
+                        summary: path,
+                    });
+                }
+                FakeStep::DeleteFile { path } => {
+                    let _ = std::fs::remove_file(self.req.cwd.join(&path));
                     return Some(AgentEvent::ToolActivity {
                         name: "file_change".into(),
                         summary: path,
