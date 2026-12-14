@@ -961,6 +961,13 @@ pub fn describe(a: &Assembled) -> String {
         }
         s.push('\n');
     }
+    // M19 (AC-11): the attachments — the images do not count against the budget
+    for x in &a.attachments {
+        s.push_str(&format!(
+            "  [attachment] {:<22} {:>7} B  sha256 {}  {}\n",
+            x.file, x.bytes, x.sha256, x.delivery
+        ));
+    }
     for k in &a.skipped {
         s.push_str(&format!("  (skipped, not found) {k}\n"));
     }

@@ -725,3 +725,70 @@ fn m19_ac10_an_agent_changes_an_attachment() {
         "att-2.jpg",
     );
 }
+
+// ── B8: the untrusted note and `context show` (AC-11) ─────────────────────────────────────────
+
+/// AC-11: `context show` lists each attachment — file, bytes, SHA-256 and how this seat's profile
+/// kind receives it — and the context it prints carries the untrusted note and the path lines;
+/// a task without attachments shows none.
+#[test]
+fn m19_ac11_context_show_lists_the_attachments_and_their_delivery() {
+    let env = setup("codex-openai");
+    let att = create_attached(&env, "AT-11C");
+    let m: Value = serde_json::from_slice(
+        &std::fs::read(task(&env, "AT-11C").artifacts().join("attachments.json")).unwrap(),
+    )
+    .unwrap();
+    let show = |stage: &str, profile: &str| {
+        run_out(
+            &env,
+            &[
+                "--color",
+                "never",
+                "context",
+                "show",
+                "AT-11C",
+                "--stage",
+                stage,
+                "--profile",
+                profile,
+            ],
+        )
+    };
+    let dir = Path::new(&att[0]).parent().unwrap().display().to_string();
+    for (stage, profile, how) in [
+        ("plan", "claude-max", format!("--add-dir {dir}")),
+        ("implement", "codex-openai", format!("--image={}", att[0])),
+        ("review", "claude-max", format!("--add-dir {dir}")),
+    ] {
+        let (code, out, err) = show(stage, profile);
+        assert_eq!(code, 0, "{err}");
+        for e in m["attachments"].as_array().unwrap() {
+            let line = err
+                .lines()
+                .find(|l| l.contains("[attachment]") && l.contains(e["file"].as_str().unwrap()))
+                .unwrap_or_else(|| panic!("{stage}: {err}"));
+            assert!(line.contains(e["sha256"].as_str().unwrap()), "{line}");
+            assert!(
+                line.contains(&format!("{} B", e["bytes"].as_u64().unwrap())),
+                "{line}"
+            );
+        }
+        assert!(err.contains(&how), "{stage}: {err}");
+        assert!(out.contains(NOTE), "{stage}: {out}");
+        for p in &att {
+            assert!(out.lines().any(|l| l == p), "{stage}: {out}");
+        }
+    }
+    // without attachments: no section, no listing
+    create(&env, "AT-11D");
+    let (code, out, err) = run_out(
+        &env,
+        &[
+            "--color", "never", "context", "show", "AT-11D", "--stage", "plan",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(!err.contains("[attachment]"), "{err}");
+    assert!(!out.contains(NOTE), "{out}");
+}
