@@ -22,7 +22,8 @@ edge case → test tables, and the owner's manual checks.
 |---|---|---|---|
 | A1 `contract --json`, version 0.13.0 | `c3aa126` | `m19_contract::m19_ac01_*`, `m19_ec20_*`, `contract::tests` (3) | A2 |
 | A2 `"contract": 1` in status, task list, task show, doctor (object), dashboard, usage, config show | `2a8f33d` | `m19_contract::m19_ac02_every_json_document_carries_contract_1`; changed: `m10_views::status_and_show_print_one_json_document` (empty document), `m11_trust::the_machine_verify_root_wins_and_doctor_shows_its_origin` (`checks`) | A3 |
-| A3 shared validation `engine::task_check::check`, `task check` | see `git log --grep M19-A3` | `m19_contract::m19_ac04_task_check_passes_and_creates_nothing`, `m19_ec16_task_check_refusals_have_their_class`, `m19_ac04_a_broken_configuration_is_class_config` | A4 |
+| A3 shared validation `engine::task_check::check`, `task check` | `3565676` | `m19_contract::m19_ac04_task_check_passes_and_creates_nothing`, `m19_ec16_task_check_refusals_have_their_class`, `m19_ac04_a_broken_configuration_is_class_config` | A4 |
+| A4 `task create --json`, problems document | see `git log --grep M19-A4` | `m19_contract::m19_ac03_task_create_json_prints_the_created_task`, `m19_ac03_a_failed_create_json_prints_problems_and_leaves_nothing`, `m19_ac04_check_and_create_refuse_with_the_same_class` | B1 |
 
 ## Decided without the owner
 

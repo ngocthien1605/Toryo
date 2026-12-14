@@ -130,6 +130,10 @@ pub enum TaskCmd {
         base: Option<String>,
         #[arg(long)]
         max_fix_cycles: Option<u32>,
+        /// One JSON document on stdout (contract §1.3): the task, or `{ "contract", "ok": false,
+        /// "problems": [ … ] }` with exit code 1; human lines go to stderr
+        #[arg(long)]
+        json: bool,
     },
     /// All tasks with state and the next human action.
     List {
@@ -488,43 +492,14 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             repo,
             base,
             max_fix_cycles,
+            json,
         } => {
             let req = task_check::Request {
                 file: file.clone(),
                 id: id.clone(),
                 repo: repo.clone(),
             };
-            let st = store()?;
-            // M19-A3 (AC-4): the validation of `task check`, first
-            let checked = task_check::check(load_config(cli), Some(&st), &req)
-                .map_err(|p| task_check::problems_error(&p))?;
-            // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
-            // takes back what was made (the second one ends the process, as in X29)
-            lock::catch_interrupt();
-            let t = task::create(
-                &checked,
-                &st,
-                CreateArgs {
-                    base: base.clone(),
-                    max_fix_cycles: *max_fix_cycles,
-                },
-            )?;
-            toryo::outln!("{}", t.id);
-            toryo::errln!(
-                "created {}: {} acceptance criteria {:?}\n  worktree {} · branch {} · base {}\n  planner {} · implementer {} · reviewer {}\n  run store {}\nnext: `toryo run {}`",
-                t.id,
-                t.acceptance_ids.len(),
-                t.acceptance_ids,
-                t.worktree.display(),
-                t.branch,
-                short(&t.base_commit),
-                t.planner,
-                t.implementers.join(" → (fallback) "),
-                t.reviewer,
-                t.run_store.display(),
-                t.id
-            );
-            Ok(0)
+            task_create(cli, &req, base.clone(), *max_fix_cycles, *json)
         }
         TaskCmd::List { json } => status(None, *json),
         TaskCmd::Config { id, reload, expect } => task_config(cli, id, *reload, expect.as_deref()),
@@ -625,6 +600,71 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             Ok(0)
         }
     }
+}
+
+/// `toryo task create` (M19-A3, A4; contract §1.3): the validation of `task check` first, then
+/// the task. With `json`, stdout holds exactly one document and a failure exits 1 with the
+/// problems document (X28 has taken back whatever was made).
+fn task_create(
+    cli: &Cli,
+    req: &task_check::Request,
+    base: Option<String>,
+    max_fix_cycles: Option<u32>,
+    json: bool,
+) -> Result<i32> {
+    use toryo::contract::Problem;
+    let made = (|| -> std::result::Result<_, Vec<Problem>> {
+        let config_problem = |e: anyhow::Error| vec![task_check::problem_of(&e)];
+        let st = store().map_err(config_problem)?;
+        let checked = task_check::check(load_config(cli), Some(&st), req)?;
+        // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
+        // takes back what was made (the second one ends the process, as in X29)
+        lock::catch_interrupt();
+        let (t, base_ref) = task::create(
+            &checked,
+            &st,
+            CreateArgs {
+                base,
+                max_fix_cycles,
+            },
+        )
+        .map_err(config_problem)?;
+        Ok((checked, t, base_ref))
+    })();
+    let (checked, t, base_ref) = match made {
+        Ok(m) => m,
+        Err(problems) if json => {
+            for p in &problems {
+                toryo::errln!("{p}");
+            }
+            print_json(&toryo::contract::problems_document(&problems))?;
+            return Ok(toryo::contract::EXIT_ERROR);
+        }
+        Err(problems) => {
+            // without --json: the error of before (exit 2, `error: …`)
+            return Err(task_check::problems_error(&problems));
+        }
+    };
+    if json {
+        print_json(&task_check::created_json(&checked, &t, &base_ref))?;
+    } else {
+        toryo::outln!("{}", t.id);
+    }
+    toryo::errln!(
+        "created {}: {} acceptance criteria {:?}\n  worktree {} · branch {} · base {}\n  planner {} · implementer {} · reviewer {}\n  run store {}\nnext: `toryo run {}`",
+        t.id,
+        t.acceptance_ids.len(),
+        t.acceptance_ids,
+        t.worktree.display(),
+        t.branch,
+        short(&t.base_commit),
+        t.planner,
+        t.implementers.join(" → (fallback) "),
+        t.reviewer,
+        t.run_store.display(),
+        t.id
+    );
+    Ok(0)
 }
 
 /// `toryo task check` (M19-A3, contract §1.2): the validation of `task create`, nothing made.

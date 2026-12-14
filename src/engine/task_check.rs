@@ -338,6 +338,35 @@ pub fn check(
     })
 }
 
+/// The class of an error of `create` after the check passed: `task_exists` for the last-moment
+/// re-check of the run store and the worktree, `config` for everything else (XE).
+pub fn problem_of(e: &anyhow::Error) -> Problem {
+    let m = format!("{e:#}");
+    match m.strip_prefix("task_exists: ") {
+        Some(rest) => Problem::new(C::TaskExists, rest),
+        None => Problem::new(C::Config, m),
+    }
+}
+
+/// The document of a created task (contract §1.3).
+pub fn created_json(c: &Checked, t: &store::TaskRow, base_ref: &str) -> Value {
+    json!({
+        "contract": crate::contract::CONTRACT,
+        "id": t.id,
+        "title": t.title,
+        "state": t.state,
+        "branch": t.branch,
+        "base": base_ref,
+        "base_sha": t.base_commit,
+        "worktree": t.worktree,
+        "run_store": t.run_store,
+        "events_file": super::flight::events_path(t),
+        "attachments": [],
+        "seats": c.seats_json(),
+        "plan_gate": "human",
+    })
+}
+
 /// The problems as one error (for the callers that print text): one line each.
 pub fn problems_error(problems: &[Problem]) -> anyhow::Error {
     let lines: Vec<String> = problems.iter().map(|p| p.message.clone()).collect();

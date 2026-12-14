@@ -277,3 +277,93 @@ fn m19_ac04_a_broken_configuration_is_class_config() {
     let v = one_doc(&out);
     assert_eq!(v["problems"][0]["class"], "config", "{v}");
 }
+
+/// AC-3 (contract §1.3): `task create --json` prints exactly the §1.3 document on stdout (human
+/// lines on stderr) and exits 0.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac03_task_create_json_prints_the_created_task() {
+    let env = common::setup("codex-openai");
+    let (code, out, err) = json_cmd(
+        &env,
+        &["task", "create", "--file", "TASK.md", "--id", "CJ-1"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = one_doc(&out);
+    let t = common::task(&env, "CJ-1");
+    assert_eq!(v["contract"], 1);
+    assert_eq!(v["id"], "CJ-1");
+    assert_eq!(v["title"], t.title.as_str());
+    assert_eq!(v["state"], "New");
+    assert_eq!(v["branch"], "toryo/CJ-1");
+    assert_eq!(v["base"], "main");
+    assert_eq!(v["base_sha"], t.base_commit.as_str());
+    assert_eq!(v["worktree"], serde_json::json!(t.worktree));
+    assert_eq!(v["run_store"], serde_json::json!(t.run_store));
+    let events = v["events_file"].as_str().unwrap();
+    assert!(events.ends_with("events.jsonl"), "{v}");
+    assert_eq!(v["attachments"], serde_json::json!([]));
+    assert_eq!(v["seats"]["implementer"], "codex-openai");
+    assert_eq!(v["plan_gate"], "human");
+    assert!(err.contains("created CJ-1"), "{err}");
+    assert!(!out.contains("created"), "human text on stdout: {out}");
+}
+
+/// AC-3, X28: a `task create --json` that fails after it made the worktree prints the problems
+/// document, exits 1, and leaves nothing behind; the same command then works.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac03_a_failed_create_json_prints_problems_and_leaves_nothing() {
+    let env = common::setup("codex-openai");
+    let mut all = vec![
+        "--color", "never", "task", "create", "--file", "TASK.md", "--id", "CF-1", "--json",
+    ];
+    let o = common::command(
+        &env,
+        &all,
+        &[("TORYO_TEST_FAIL_AT", "create:after_worktree")],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let v = one_doc(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(v["contract"], 1);
+    assert_eq!(v["ok"], false);
+    assert!(!v["problems"].as_array().unwrap().is_empty(), "{v}");
+    assert!(
+        traces(&env, "CF-1").is_empty(),
+        "{:?}",
+        traces(&env, "CF-1")
+    );
+    all.retain(|a| *a != "--json");
+    let (code, err) = common::toryo(&env, &all[2..], &[]);
+    assert_eq!(code, 0, "{err}");
+}
+
+/// AC-4: `task check` and `task create --json` give the same problem class for every refusal
+/// fixture, and the refused create leaves nothing.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac04_check_and_create_refuse_with_the_same_class() {
+    let env = common::setup("codex-openai");
+    common::create(&env, "EX-1");
+    for (name, args, class, _) in refusals(&env) {
+        let classes = |cmd: &str| {
+            let mut a = vec!["task", cmd];
+            a.extend(args.iter().map(String::as_str));
+            let (code, out, err) = json_cmd(&env, &a);
+            assert_eq!(code, 1, "{name} ({cmd}): {err}");
+            let v = one_doc(&out);
+            v["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["class"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let (check, create) = (classes("check"), classes("create"));
+        assert_eq!(check, create, "{name}");
+        assert!(check.iter().any(|c| c == class), "{name}: {check:?}");
+    }
+    assert!(traces(&env, "NA-1").is_empty() && traces(&env, "NF-1").is_empty());
+}
