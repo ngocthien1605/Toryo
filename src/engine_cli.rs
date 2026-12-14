@@ -114,6 +114,10 @@ pub enum TaskCmd {
         /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
         #[arg(long = "attach", value_name = "IMAGE")]
         attach: Vec<PathBuf>,
+        /// Who approves the plan gate: `human` (default: `toryo approve`) or `auto` (Toryo
+        /// approves a valid plan itself and runs on). The final gate always waits for a human
+        #[arg(long = "plan-gate", value_name = "human|auto")]
+        plan_gate: Option<String>,
         /// One JSON document on stdout: `{ "contract", "ok", … }` or `{ "contract", "ok": false,
         /// "problems": [ … ] }`; human lines go to stderr
         #[arg(long)]
@@ -133,6 +137,10 @@ pub enum TaskCmd {
         /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
         #[arg(long = "attach", value_name = "IMAGE")]
         attach: Vec<PathBuf>,
+        /// Who approves the plan gate: `human` (default: `toryo approve`) or `auto` (Toryo
+        /// approves a valid plan itself and runs on). The final gate always waits for a human
+        #[arg(long = "plan-gate", value_name = "human|auto")]
+        plan_gate: Option<String>,
         /// Base branch/commit (default: the repo's current branch)
         #[arg(long)]
         base: Option<String>,
@@ -485,6 +493,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             id,
             repo,
             attach,
+            plan_gate,
             json,
         } => task_check(
             cli,
@@ -493,6 +502,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 id: id.clone(),
                 repo: repo.clone(),
                 attach: attach.clone(),
+                plan_gate: plan_gate.clone(),
             },
             *json,
         ),
@@ -501,6 +511,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             id,
             repo,
             attach,
+            plan_gate,
             base,
             max_fix_cycles,
             json,
@@ -510,6 +521,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 id: id.clone(),
                 repo: repo.clone(),
                 attach: attach.clone(),
+                plan_gate: plan_gate.clone(),
             };
             task_create(cli, &req, base.clone(), *max_fix_cycles, *json)
         }
@@ -752,6 +764,8 @@ fn task_config(cli: &Cli, id: &str, reload: bool, expect: Option<&str>) -> Resul
     }
     // M11-R14 (X9): the entry scripts that are build output are part of the frozen
     // configuration — recomputed against the task's own base commit (the refusals follow below)
+    // M19-C1 (AC-12): the plan gate is the task's, never the files' — kept across a reload
+    new.plan_gate = old.plan_gate;
     new.build_entries = task::build_entries(
         &new,
         &toryo::git::default_gitcmd()?,
@@ -1308,6 +1322,8 @@ fn show(id: &str, json: bool) -> Result<i32> {
         // M19-B2 (AC-6, contract §1.5): the frozen attachments (`[]` without any, edge case 21)
         doc["attachments"] =
             serde_json::to_value(toryo::engine::attachments::manifest_of(&st, &t)?.attachments)?;
+        // M19-C1 (AC-12): the frozen plan gate (`human` for a task created before M19)
+        doc["plan_gate"] = frozen_config(&t)?.plan_gate.as_str().into();
         // M11-E3: the environments this task deployed to (only then)
         let envs = environments(&st, Some(id))?;
         if !envs.is_empty() {

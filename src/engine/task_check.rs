@@ -31,6 +31,9 @@ pub struct Request {
     pub repo: Option<PathBuf>,
     /// `--attach`, in command-line order (M19-B1).
     pub attach: Vec<PathBuf>,
+    /// `--plan-gate` as given (M19-C1): `human` or `auto`; `None`: `human`. A string, so that
+    /// another value is a problem of class `plan_gate`, not a usage error.
+    pub plan_gate: Option<String>,
 }
 
 /// A request that passed: everything `create` needs.
@@ -79,7 +82,7 @@ impl Checked {
             "acceptance_ids": self.acceptance_ids,
             "attachments": self.attachments,
             "seats": self.seats_json(),
-            "plan_gate": "human",
+            "plan_gate": self.cfg.plan_gate.as_str(),
             "warnings": self.warnings,
         })
     }
@@ -312,6 +315,24 @@ pub fn check(
             problems.push(Problem::new(C::Attachment, m));
         }
     }
+    // M19-C1: the plan gate
+    let plan_gate = match req.plan_gate.as_deref() {
+        None => Some(crate::config::PlanGate::Human),
+        Some(v) => {
+            let g = crate::config::PlanGate::parse(v);
+            if g.is_none() {
+                problems.push(Problem::new(
+                    C::PlanGate,
+                    format!("--plan-gate {v:?}: the plan gate is `human` or `auto`"),
+                ));
+            }
+            g
+        }
+    };
+    let cfg = cfg.map(|mut c| {
+        c.plan_gate = plan_gate.unwrap_or_default();
+        c
+    });
     // the configuration on this machine
     let mut seats = None;
     if let Some(c) = &cfg {
@@ -406,7 +427,7 @@ pub fn created_json(
         "events_file": super::flight::events_path(t),
         "attachments": attachments.attachments,
         "seats": c.seats_json(),
-        "plan_gate": "human",
+        "plan_gate": c.cfg.plan_gate.as_str(),
     })
 }
 

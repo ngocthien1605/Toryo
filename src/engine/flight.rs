@@ -156,6 +156,13 @@ pub enum EngineEvent {
         gate: String,
         occurrence: u32,
     },
+    /// M19 (D-3, AC-13): `plan_gate: auto` approved the plan gate just opened, with that
+    /// occurrence's subject digest (approver `auto (plan_gate)`).
+    GateAutoApproved {
+        gate: String,
+        occurrence: u32,
+        subject_digest: String,
+    },
     BudgetWarning {
         used: i64,
         cap: i64,
@@ -265,6 +272,7 @@ impl EngineEvent {
             Self::LockWaiting { .. } => "lock_waiting",
             Self::EnvironmentDeployed { .. } => "environment_deployed",
             Self::GateOpened { .. } => "gate_opened",
+            Self::GateAutoApproved { .. } => "gate_auto_approved",
             Self::BudgetWarning { .. } => "budget_warning",
             Self::Escalated { .. } => "escalated",
             Self::Paused { .. } => "paused",
@@ -534,6 +542,14 @@ fn render_raw(env: &Envelope) -> String {
         E::GateOpened { gate, occurrence } => {
             format!("   gate open: {gate} (occurrence {occurrence})")
         }
+        E::GateAutoApproved {
+            gate,
+            occurrence,
+            subject_digest,
+        } => format!(
+            "✓ {gate} gate approved automatically (plan_gate: auto; occurrence {occurrence}, digest {})",
+            crate::git::short(subject_digest)
+        ),
         E::BudgetWarning { used, cap } => format!(
             "!! budget: {used} of {cap} tokens used (≥ 80 %; admission cap, may overshoot by one turn)"
         ),
@@ -1033,6 +1049,14 @@ fn redact_event(r: &Redactions, mut e: EngineEvent) -> EngineEvent {
             s(sha);
         }
         E::GateOpened { gate, .. } => s(gate),
+        E::GateAutoApproved {
+            gate,
+            subject_digest,
+            ..
+        } => {
+            s(gate);
+            s(subject_digest);
+        }
         E::BudgetWarning { .. } => {}
         E::Escalated {
             reason_class,
@@ -2147,6 +2171,11 @@ mod tests {
                     gate: _,
                     occurrence: _,
                 } => "gate_opened",
+                E::GateAutoApproved {
+                    gate: _,
+                    occurrence: _,
+                    subject_digest: _,
+                } => "gate_auto_approved",
                 E::BudgetWarning { used: _, cap: _ } => "budget_warning",
                 E::Escalated {
                     reason_class: _,
@@ -2180,7 +2209,7 @@ mod tests {
             }
         }
         /// The number of arms of `fields_named`.
-        const VARIANTS: usize = 23;
+        const VARIANTS: usize = 24;
         let all = vec![
             EngineEvent::RunStarted {
                 owner: "o".into(),
@@ -2262,6 +2291,11 @@ mod tests {
             EngineEvent::GateOpened {
                 gate: "g".into(),
                 occurrence: 1,
+            },
+            EngineEvent::GateAutoApproved {
+                gate: "g".into(),
+                occurrence: 1,
+                subject_digest: "d".into(),
             },
             EngineEvent::BudgetWarning { used: 1, cap: 2 },
             EngineEvent::Escalated {

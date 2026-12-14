@@ -3,6 +3,36 @@
 
 use super::*;
 
+/// M19 (D-3): who approves the plan gate — a human (`toryo approve`), or Toryo itself with the
+/// occurrence's digest (`auto`). The final gate is always a human's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanGate {
+    #[default]
+    Human,
+    Auto,
+}
+
+impl PlanGate {
+    pub fn is_human(&self) -> bool {
+        *self == Self::Human
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Auto => "auto",
+        }
+    }
+    /// `human` or `auto`, exactly (no case folding: the contract's values).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "human" => Some(Self::Human),
+            "auto" => Some(Self::Auto),
+            _ => None,
+        }
+    }
+}
+
 /// Effective configuration = repo config with machine overrides applied.
 #[derive(Debug, Clone, Serialize)]
 pub struct Effective {
@@ -27,6 +57,11 @@ pub struct Effective {
     /// keeps its hash. Never read from a file.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub build_entries: Vec<BuildEntry>,
+    /// M19 (D-3): the plan gate, set at `task create` (`--plan-gate`), frozen and hashed with
+    /// the task; left out of the canonical JSON when `human` (the default), so a task created
+    /// without the flag keeps the M17 digest (AC-16). Never read from a file.
+    #[serde(skip_serializing_if = "PlanGate::is_human")]
+    pub plan_gate: PlanGate,
     #[serde(skip)]
     pub repo_path: PathBuf,
     #[serde(skip)]
@@ -184,6 +219,7 @@ impl Effective {
             machine_verify,
             team,
             build_entries: Vec::new(),
+            plan_gate: PlanGate::Human,
             repo_path: repo_path.to_path_buf(),
             machine_path: used_machine,
             origins,
@@ -300,6 +336,8 @@ impl Effective {
             team: Option<crate::team::Team>,
             #[serde(default)]
             build_entries: Vec<BuildEntry>,
+            #[serde(default)]
+            plan_gate: PlanGate,
         }
         let f: Frozen =
             serde_json::from_str(canonical_json).context("parsing the frozen config.json")?;
@@ -310,6 +348,7 @@ impl Effective {
             machine_verify: f.machine_verify,
             team: f.team,
             build_entries: f.build_entries,
+            plan_gate: f.plan_gate,
             repo_path: origin.to_path_buf(),
             machine_path: None,
             origins: Origins::default(),

@@ -279,6 +279,7 @@ policy:
             machine_verify: MachineVerify::default(),
             team: None,
             build_entries: Vec::new(),
+            plan_gate: PlanGate::Human,
             repo_path: PathBuf::new(),
             machine_path: None,
             origins: Origins::default(),
