@@ -415,7 +415,9 @@ fn run(cli: Cli) -> Result<i32> {
             if *json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&toryo::config_show::json(&cfg))?
+                    serde_json::to_string_pretty(&toryo::contract::stamp(
+                        toryo::config_show::json(&cfg)
+                    ))?
                 );
             } else {
                 print!("{}", toryo::term::text(&toryo::config_show::text(&cfg)));

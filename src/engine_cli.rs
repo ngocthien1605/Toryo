@@ -1108,7 +1108,8 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
                 .map(|(d, s, a)| views::deployment_json(d, s, *a))
                 .collect();
         }
-        print_json(&doc)?;
+        // M19-A2 (AC-2, contract §0.2): `"contract": 1`, every key of before unchanged
+        print_json(&toryo::contract::stamp(doc))?;
         return Ok(0);
     }
     if tasks.is_empty() {
@@ -1203,7 +1204,8 @@ fn show(id: &str, json: bool) -> Result<i32> {
                 .map(|(d, s, a)| views::deployment_json(d, s, *a))
                 .collect();
         }
-        print_json(&doc)?;
+        // M19-A2 (AC-2, contract §1.5)
+        print_json(&toryo::contract::stamp(doc))?;
         return Ok(0);
     }
     status(Some(id), false)?;
@@ -1593,7 +1595,9 @@ pub fn dashboard(json: bool, once: bool, interval: u64, hide_done: bool) -> Resu
                 .iter()
                 .map(|(t, f, a)| dash::task_json(t, f, a, since))
                 .collect();
-            print_json(&serde_json::json!({ "generated_at": now, "tasks": tasks }))?;
+            print_json(&toryo::contract::stamp(
+                serde_json::json!({ "generated_at": now, "tasks": tasks }),
+            ))?;
             return Ok(0);
         }
         let refs: Vec<(&TaskRow, &TaskFacts)> = rows.iter().map(|(t, f, _)| (t, f)).collect();
@@ -1684,7 +1688,11 @@ pub fn usage(id: &str, json: bool, prices: Option<&std::path::Path>) -> Result<i
     };
     let r = ur::report(&rows, table.as_ref());
     if json {
-        print_json(&ur::to_json(&r, id, path.as_deref()))?;
+        print_json(&toryo::contract::stamp(ur::to_json(
+            &r,
+            id,
+            path.as_deref(),
+        )))?;
     } else {
         print!(
             "{}",

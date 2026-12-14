@@ -57,3 +57,64 @@ fn m19_ec20_a_usage_error_with_json_exits_2_with_nothing_on_stdout() {
         );
     }
 }
+
+/// AC-2 (contract §0.2, §1.5, §1.6, §1.8): `status`, `task list`, `task show` and `doctor` print
+/// `"contract": 1`; the keys rustshot relies on are all still there.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_ac02_every_json_document_carries_contract_1() {
+    use common::*;
+    let env = setup("codex-openai");
+    create(&env, "CT-1");
+    let doc = |args: &[&str]| {
+        let o = command(&env, args, &[]).output().unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        one_doc(&String::from_utf8_lossy(&o.stdout))
+    };
+    for args in [
+        &["status", "--json"][..],
+        &["task", "list", "--json"][..],
+        &["status", "CT-1", "--json"][..],
+    ] {
+        let v = doc(args);
+        assert_eq!(v["contract"], 1, "{args:?}: {v}");
+        assert_eq!(v["tasks"][0]["id"], "CT-1", "{args:?}: {v}");
+    }
+    let v = doc(&["task", "show", "CT-1", "--json"]);
+    assert_eq!(v["contract"], 1, "{v}");
+    for k in [
+        "id",
+        "title",
+        "state",
+        "fix_cycle",
+        "max_fix_cycles",
+        "spent_tokens",
+        "budget_tokens",
+        "active_owner",
+        "next_action",
+        "red_green",
+        "candidates",
+        "worktree",
+        "branch",
+        "run_store",
+        "events_file",
+        "gates",
+    ] {
+        assert!(v.get(k).is_some(), "task show --json lacks `{k}`: {v}");
+    }
+    // doctor exits 1 on a FAIL line (no real CLI here): the document is printed either way
+    let o = command(&env, &["doctor", "--json"], &[]).output().unwrap();
+    let v = one_doc(&String::from_utf8_lossy(&o.stdout));
+    assert_eq!(v["contract"], 1, "{v}");
+    assert!(v["checks"].as_array().is_some_and(|c| !c.is_empty()), "{v}");
+    for args in [
+        &["dashboard", "--json"][..],
+        &["config", "show", "--json"][..],
+    ] {
+        assert_eq!(doc(args)["contract"], 1, "{args:?}");
+    }
+}

@@ -20,7 +20,8 @@ edge case → test tables, and the owner's manual checks.
 
 | Task | Commit | Tests | Next |
 |---|---|---|---|
-| A1 `contract --json`, version 0.13.0 | see `git log --grep M19-A1` | `m19_contract::m19_ac01_*`, `m19_ec20_*`, `contract::tests` (3) | A2 |
+| A1 `contract --json`, version 0.13.0 | `c3aa126` | `m19_contract::m19_ac01_*`, `m19_ec20_*`, `contract::tests` (3) | A2 |
+| A2 `"contract": 1` in status, task list, task show, doctor (object), dashboard, usage, config show | see `git log --grep M19-A2` | `m19_contract::m19_ac02_every_json_document_carries_contract_1`; changed: `m10_views::status_and_show_print_one_json_document` (empty document), `m11_trust::the_machine_verify_root_wins_and_doctor_shows_its_origin` (`checks`) | A3 |
 
 ## Decided without the owner
 
@@ -29,6 +30,10 @@ edge case → test tables, and the owner's manual checks.
   Toryo version is information, not a key — `evidence::tests::a_record_of_an_older_toryo_stays_valid`).
 - **XB (`toryo contract` without `--json`):** one human line on stdout (number, version, commit, features);
   only `--json` is the contract.
+- **XC (`"contract": 1` beyond AC-2's list):** contract §0.2 says *every* `--json` document, so `dashboard
+  --json`, `usage --json` and `config show --json` carry it too. `watch --json` prints the event lines of
+  `events.jsonl` (JSON Lines, not one document) and is left as it is; `task config` prints the frozen
+  configuration (no `--json` flag) and is left as it is.
 
 ## Contract proposals
 
