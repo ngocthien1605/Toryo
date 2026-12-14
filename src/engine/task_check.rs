@@ -152,19 +152,25 @@ fn id_problem(id: &str) -> Option<Problem> {
 }
 
 /// What already holds the id `id`: a task row (also in another case, R23-17), its run store.
+///
+/// A row that holds the id (in this case or another) is the whole answer: its run store and
+/// worktree are that task's — on Windows, where case does not tell folders apart, the other
+/// case's too — so they are not reported again (R23-17: never "remove it" for a live task's
+/// folder).
 fn exists_in_store(store: Option<&Store>, id: &str) -> Result<Vec<String>> {
     let mut out = Vec::new();
     if let Some(st) = store {
         let i = id.to_string();
         if st.read(move |tx| Ok(store::get_task(tx, &i).is_ok()))? {
             out.push(format!("task {id} already exists (`toryo task show {id}`)"));
-        } else {
-            let i = id.to_string();
-            if let Some(other) = st.read(move |tx| store::task_id_in_other_case(tx, &i))? {
-                out.push(format!(
-                    "task {other} already exists and `{id}` differs from it only in case — they would share a lock file, a run store and a worktree on Windows; use another --id"
-                ));
-            }
+            return Ok(out);
+        }
+        let i = id.to_string();
+        if let Some(other) = st.read(move |tx| store::task_id_in_other_case(tx, &i))? {
+            out.push(format!(
+                "task {other} already exists and `{id}` differs from it only in case — they would share a lock file, a run store and a worktree on Windows; use another --id"
+            ));
+            return Ok(out);
         }
     }
     let rs = run_store_dir(id);
@@ -275,9 +281,14 @@ pub fn check(
             None => id_ok = true,
         }
     }
+    // a task row that holds the id: its folders and branch are that task's (R23-17)
+    let mut taken = false;
     if let (true, Some(id)) = (id_ok, &id) {
         match exists_in_store(store, id) {
-            Ok(found) => problems.extend(found.into_iter().map(|m| Problem::new(C::TaskExists, m))),
+            Ok(found) => {
+                taken = !found.is_empty();
+                problems.extend(found.into_iter().map(|m| Problem::new(C::TaskExists, m)))
+            }
             Err(e) => problems.push(problem(C::Config, &e)),
         }
     }
@@ -321,7 +332,7 @@ pub fn check(
         for key in c.keys_without_effect() {
             warnings.push(Effective::no_effect_line(key));
         }
-        if let (Some(r), true, Some(id)) = (&repo, id_ok, &id) {
+        if let (Some(r), true, false, Some(id)) = (&repo, id_ok, taken, &id) {
             match exists_in_repo(c, r, id) {
                 Ok(found) => {
                     problems.extend(found.into_iter().map(|m| Problem::new(C::TaskExists, m)))

@@ -367,3 +367,31 @@ fn m19_ac04_check_and_create_refuse_with_the_same_class() {
     }
     assert!(traces(&env, "NA-1").is_empty() && traces(&env, "NF-1").is_empty());
 }
+
+/// R23-17 kept by the shared validation (A3): an id taken in another case is refused by the task
+/// row alone. On Windows the live task's run store and worktree also answer to the other case;
+/// they are that task's folders, never reported as leftovers to "remove". Simulated here with
+/// folders of the other case, as a case-insensitive file system shows them.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_a_case_collision_is_one_task_exists_problem_without_remove_it() {
+    let env = common::setup("codex-openai");
+    common::create(&env, "Case-1");
+    std::fs::create_dir_all(env.data.join("runs").join("CASE-1")).unwrap();
+    std::fs::create_dir_all(env.root.join("wts").join("CASE-1")).unwrap();
+    for cmd in ["check", "create"] {
+        let (code, out, err) =
+            json_cmd(&env, &["task", cmd, "--file", "TASK.md", "--id", "CASE-1"]);
+        assert_eq!(code, 1, "{cmd}: {err}");
+        let v = one_doc(&out);
+        let problems = v["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{cmd}: {v}");
+        assert_eq!(problems[0]["class"], "task_exists");
+        let m = problems[0]["message"].as_str().unwrap();
+        assert!(
+            m.contains("task Case-1 already exists") && m.contains("only in case"),
+            "{m}"
+        );
+        assert!(!err.contains("remove it"), "{cmd}: {err}");
+    }
+}
