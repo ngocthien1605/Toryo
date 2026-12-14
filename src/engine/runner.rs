@@ -576,6 +576,15 @@ impl<'a> Engine<'a> {
         )
     }
 
+    /// M19 (AC-7): the absolute paths of the task's attachments, for every agent turn of a
+    /// pipeline stage (the context of the same turn lists them).
+    fn attachment_paths(&self, t: &TaskRow) -> Result<Vec<PathBuf>> {
+        Ok(context::attached(self.store, t)?
+            .into_iter()
+            .map(|a| a.path)
+            .collect())
+    }
+
     /// Assemble the attempt's context (§7), store it as `context/<stage>-<attempt>` and
     /// record its hash on the attempt.
     fn context(&self, t: &TaskRow, a: &AttemptRow, profile: &str) -> Result<Option<PathBuf>> {

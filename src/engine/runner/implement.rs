@@ -166,7 +166,7 @@ impl<'a> Engine<'a> {
                 label: format!("{}-{}", turn.stage, a.attempt),
                 env,
                 echo: true,
-                attachments: Vec::new(),
+                attachments: self.attachment_paths(t)?,
             },
             self.limits(),
             hooks,
