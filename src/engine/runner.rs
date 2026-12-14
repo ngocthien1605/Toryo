@@ -497,6 +497,15 @@ impl<'a> Engine<'a> {
                     Flow::Next
                 }
                 St::Planning => self.plan(&t)?,
+                // M19-C2 (AC-13, AC-15): `plan_gate: auto` approves the plan gate itself — also
+                // one a crash or a stop left open. `--yes` keeps its own path (AC-16)
+                St::WaitingPlanApproval
+                    if !self.opts.yes && self.cfg.plan_gate == crate::config::PlanGate::Auto =>
+                {
+                    crash_point("plan_gate:before_auto_approve");
+                    auto_approve_plan(self.store, self.rec, &t)?;
+                    Flow::Next
+                }
                 St::WaitingPlanApproval | St::WaitingFinalApproval => {
                     if !self.opts.yes {
                         return Ok(RunEnd::Waiting(t.state));

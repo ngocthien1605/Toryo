@@ -33,7 +33,8 @@ edge case → test tables, and the owner's manual checks.
 | B7 post-turn re-hash of the attachments → `artifact_tampered` naming each one | `7b8bd16` | `m19_ec11_an_agent_deletes_an_attachment`, `m19_ec12_an_agent_adds_a_file_to_the_attachments_folder`, `m19_ac10_an_agent_changes_an_attachment`, `attachments::tests::m19_tampered_names_each_attachment`, `m19_a_link_in_place_of_an_attachment_is_tampering` (1016 passed) | B8 |
 | B8 `context show` lists each attachment (file, bytes, SHA-256, delivery); the note and path lines in every context | `bb0444e` | `m19_ac11_context_show_lists_the_attachments_and_their_delivery` (1017 passed) | C1 |
 | CI fix: a case collision is one `task_exists` problem (Windows, R23-17); `is_link` without `needless_bool` (clippy 1.100) | `ab97916` | `m19_contract::m19_a_case_collision_is_one_task_exists_problem_without_remove_it` (1021 passed) | C1 |
-| C1 `--plan-gate auto\|human` (class `plan_gate`), frozen in `Effective` (left out when `human`), shown by check, create and `task show`, kept by `--reload`; event `gate_auto_approved` defined | see `git log --grep M19-C1` | `m19_plan_gate::m19_ac12_plan_gate_auto_is_frozen_and_shown`, `m19_ac12_another_plan_gate_value_is_class_plan_gate`, `m19_ac12_reload_keeps_the_plan_gate` | C2 |
+| C1 `--plan-gate auto\|human` (class `plan_gate`), frozen in `Effective` (left out when `human`), shown by check, create and `task show`, kept by `--reload`; event `gate_auto_approved` defined | `30af697` | `m19_plan_gate::m19_ac12_plan_gate_auto_is_frozen_and_shown`, `m19_ac12_another_plan_gate_value_is_class_plan_gate`, `m19_ac12_reload_keeps_the_plan_gate` | C2 |
+| C2–C5 auto approval through `approve_now`'s code (`approve_as`, approver `auto (plan_gate)`, `--expect` = the occurrence's digest), `gate_auto_approved`; final gate human; `resume` approves an open plan gate; `--yes` unchanged; `status` line | see `git log --grep M19-C2` | `m19_plan_gate::m19_ac13_ac14_auto_approves_the_plan_and_waits_at_the_final_gate`, `m19_ac15_resume_approves_a_plan_gate_a_crash_left_open`, `m19_ac16_yes_and_a_task_without_the_flag_behave_as_before`, `m19_ec17_*`, `m19_ec18_*`, `m19_ec19_*`, `m19_show_and_status_after_cleanup_still_work` (1028 passed) | D1 |
 
 ## Decided without the owner
 
@@ -64,6 +65,16 @@ edge case → test tables, and the owner's manual checks.
   review, fix, each candidate, the compare turn), after verify, and before every stage of `run` and
   `resume`. A changed, removed, added or link-replaced file, a removed or replaced folder, or a manifest that
   no longer matches its registered SHA-256 escalates `artifact_tampered`; nothing is restored automatically.
+- **XH (`--yes` on a `plan_gate: auto` task):** `--yes` keeps its own path, exactly as before (AC-16): it
+  approves both gates as the user running Toryo, and no `gate_auto_approved` is written. The automatic
+  approval runs only without `--yes`.
+- **XI (after `task cleanup`):** cleanup removes the run store and the frozen configuration with it. `task
+  show --json` then reports `plan_gate: "human"` and `attachments: []`, and `status` prints no plan-gate
+  line; while the run store exists, any failure to read them stays an error (fail closed).
+- **XJ (crash window):** the automatic approval runs at the top of the next loop turn after the plan gate
+  opens (crash point `plan_gate:before_auto_approve`), so a crash or a stop between the two leaves an open
+  gate, which `run` or `resume` approves; a human `reject` that lands first wins, and a reject after it is
+  refused with today's "no open Plan gate" (edge case 19).
 
 ## Contract proposals
 

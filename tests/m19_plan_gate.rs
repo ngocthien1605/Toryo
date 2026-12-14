@@ -9,6 +9,7 @@ mod common;
 use common::m17::run_out;
 use common::*;
 use serde_json::{json, Value};
+use toryo::engine::PipelineState as St;
 
 /// `toryo task <cmd> --file TASK.md --id <id> <extra…> --json` → (code, document, stderr).
 fn task_json(env: &Env, cmd: &str, id: &str, extra: &[&str]) -> (i32, Value, String) {
@@ -134,4 +135,281 @@ fn m19_ac12_reload_keeps_the_plan_gate() {
     assert_eq!(f["plan_gate"], "auto", "{f}");
     assert_eq!(f["repo"]["context"]["budget_kb"]["planner"], 41, "{f}");
     assert_eq!(show(&env, "PG-R")["plan_gate"], "auto");
+}
+
+// ── C2–C5: the automatic plan gate (AC-13 … AC-16) ──────────────────────────────────────────
+
+/// The happy script: a plan, an implementation, an approving review.
+fn happy(env: &Env, name: &str) -> String {
+    script(
+        env,
+        name,
+        json!({
+            "planner": [turn(vec![plan()])],
+            "implementer": [turn(vec![write("src/Calculator.psm1", DIVIDE), implementation()])],
+            "reviewer": [turn(vec![approved()])],
+        }),
+    )
+}
+
+/// `(gate, occurrence, status, approved_by)` of every approval row of task `id`.
+fn approvals(env: &Env, id: &str) -> Vec<(String, u32, String, Option<String>)> {
+    let i = id.to_string();
+    db(env)
+        .read(move |tx| {
+            let mut st = tx.prepare(
+                "SELECT gate, occurrence, status, approved_by FROM approvals WHERE task_id = ?1 ORDER BY requested_at, gate, occurrence",
+            )?;
+            let rows = st.query_map([i], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .unwrap()
+}
+
+/// The `gate_auto_approved` events of task `id`.
+fn auto_events(env: &Env, id: &str) -> Vec<Value> {
+    common::m17::events(env, id)
+        .into_iter()
+        .filter(|e| e["type"] == "gate_auto_approved")
+        .collect()
+}
+
+/// AC-13, AC-14: a valid plan opens the plan gate; Toryo approves it with that occurrence's
+/// digest (approver `auto (plan_gate)`), writes `gate_auto_approved` and runs on in the same run —
+/// to the final gate, which waits for a human. `watch` and `status` show the approval.
+#[test]
+fn m19_ac13_ac14_auto_approves_the_plan_and_waits_at_the_final_gate() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-A");
+    let s = happy(&env, "a.json");
+    let (code, err) = toryo(&env, &["run", "PG-A", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    let t = task(&env, "PG-A");
+    assert_eq!(t.state, St::WaitingFinalApproval, "{err}");
+    let ap = approvals(&env, "PG-A");
+    assert_eq!(
+        ap,
+        vec![
+            (
+                "plan".into(),
+                1,
+                "approved".into(),
+                Some("auto (plan_gate)".into())
+            ),
+            ("final".into(), 2, "open".into(), None),
+        ]
+    );
+    let doc = show(&env, "PG-A");
+    let plan_gate = doc["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["gate"] == "plan")
+        .unwrap()
+        .clone();
+    let ev = auto_events(&env, "PG-A");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["gate"], "plan");
+    assert_eq!(ev[0]["occurrence"], 1);
+    assert_eq!(
+        ev[0]["subject_digest"], plan_gate["subject_digest"],
+        "{doc}"
+    );
+    assert!(err.contains("plan gate approved automatically"), "{err}");
+    // DECISIONS.md names the approver
+    let d = std::fs::read_to_string(t.artifacts().join("DECISIONS.md")).unwrap();
+    assert!(d.contains("by auto (plan_gate)"), "{d}");
+    // watch (the event log) and status show it
+    let (code, out, werr) = run_out(&env, &["--color", "never", "watch", "PG-A", "--no-follow"]);
+    assert_eq!(code, 0, "{werr}");
+    assert!(
+        format!("{out}{werr}").contains("plan gate approved automatically"),
+        "{out}{werr}"
+    );
+    let st = status_out(&env, "PG-A");
+    assert!(st.contains("approved automatically"), "{st}");
+    // the final gate is a human's: a second run still waits
+    let (code, err) = toryo(&env, &["run", "PG-A", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-A").state, St::WaitingFinalApproval);
+    assert_eq!(auto_events(&env, "PG-A").len(), 1);
+}
+
+/// AC-15: a crash after the plan gate opened and before Toryo approved it — `resume` approves it
+/// automatically and runs on, without a human.
+#[test]
+fn m19_ac15_resume_approves_a_plan_gate_a_crash_left_open() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-C");
+    let s = happy(&env, "c.json");
+    let (code, err) = toryo(
+        &env,
+        &["run", "PG-C", "--fake-agents", &s],
+        &[("TORYO_TEST_CRASH_AT", "plan_gate:before_auto_approve")],
+    );
+    assert_eq!(code, 86, "{err}");
+    assert_eq!(task(&env, "PG-C").state, St::WaitingPlanApproval);
+    assert_eq!(approvals(&env, "PG-C")[0].2, "open");
+    let (code, err) = toryo(&env, &["resume", "PG-C", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-C").state, St::WaitingFinalApproval, "{err}");
+    assert_eq!(
+        approvals(&env, "PG-C")[0].3.as_deref(),
+        Some("auto (plan_gate)")
+    );
+    assert_eq!(auto_events(&env, "PG-C").len(), 1);
+}
+
+/// AC-16: `--yes` keeps its own path (both gates, approved by the user running it) and a task
+/// without the new flags waits at the plan gate as before.
+#[test]
+fn m19_ac16_yes_and_a_task_without_the_flag_behave_as_before() {
+    let env = setup("codex-openai");
+    create(&env, "PG-H");
+    let s = happy(&env, "h.json");
+    let (code, err) = toryo(&env, &["run", "PG-H", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-H").state, St::WaitingPlanApproval);
+    // resume does not approve it either
+    let (code, err) = toryo(&env, &["resume", "PG-H", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-H").state, St::WaitingPlanApproval);
+    assert!(auto_events(&env, "PG-H").is_empty());
+    for (id, flags) in [("PG-Y", vec![]), ("PG-YA", vec!["--plan-gate", "auto"])] {
+        let (code, _, err) = task_json(&env, "create", id, &flags);
+        assert_eq!(code, 0, "{err}");
+        let (code, err) = toryo(&env, &["run", id, "--yes", "--fake-agents", &s], &[]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(task(&env, id).state, St::Completed, "{err}");
+        assert!(auto_events(&env, id).is_empty(), "{id}");
+        assert!(
+            approvals(&env, id)
+                .iter()
+                .all(|a| a.2 == "approved" && a.3.as_deref() != Some("auto (plan_gate)")),
+            "{id}"
+        );
+    }
+}
+
+/// Edge case 17: `toryo run A B` with two `plan_gate: auto` tasks — each child approves its own
+/// plan gate.
+#[test]
+fn m19_ec17_multi_run_each_child_approves_its_own_plan_gate() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-M1");
+    create_auto(&env, "PG-M2");
+    let s = happy(&env, "m.json");
+    let (code, err) = toryo(&env, &["run", "PG-M1", "PG-M2", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    for id in ["PG-M1", "PG-M2"] {
+        assert_eq!(
+            task(&env, id).state,
+            St::WaitingFinalApproval,
+            "{id}: {err}"
+        );
+        let ev = auto_events(&env, id);
+        assert_eq!(ev.len(), 1, "{id}");
+        assert_eq!(ev[0]["task"], id, "{ev:?}");
+    }
+}
+
+/// Edge case 18: a plan that fails its schema after the correction turn escalates as today, and
+/// no gate opens.
+#[test]
+fn m19_ec18_an_invalid_plan_escalates_and_opens_no_gate() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-S");
+    let bad = || {
+        turn(vec![
+            json!({"kind":"complete","structured":{"not":"a plan"}}),
+        ])
+    };
+    let s = script(
+        &env,
+        "s.json",
+        json!({ "planner": [bad(), bad(), bad(), bad()] }),
+    );
+    let (code, err) = toryo(&env, &["run", "PG-S", "--fake-agents", &s], &[]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(task(&env, "PG-S").state, St::Escalated, "{err}");
+    assert!(approvals(&env, "PG-S").is_empty());
+    assert!(auto_events(&env, "PG-S").is_empty());
+}
+
+/// Edge case 19: `reject --gate plan` and the automatic approval — the first decision wins, the
+/// other is refused with today's message. A reject that comes first (the gate a crash left open)
+/// sends the plan back; the revision's new occurrence is approved automatically. A reject after
+/// the automatic approval is refused: no plan gate is open.
+#[test]
+fn m19_ec19_reject_and_the_automatic_approval_first_decision_wins() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-J");
+    let s = script(
+        &env,
+        "j.json",
+        json!({
+            "planner": [turn(vec![plan()]), turn(vec![plan()])],
+            "implementer": [turn(vec![write("src/Calculator.psm1", DIVIDE), implementation()])],
+            "reviewer": [turn(vec![approved()])],
+        }),
+    );
+    let (code, err) = toryo(
+        &env,
+        &["run", "PG-J", "--fake-agents", &s],
+        &[("TORYO_TEST_CRASH_AT", "plan_gate:before_auto_approve")],
+    );
+    assert_eq!(code, 86, "{err}");
+    // the human's reject comes first
+    let (code, err) = toryo(
+        &env,
+        &["reject", "PG-J", "--gate", "plan", "--reason", "cover zero"],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-J").state, St::Planning);
+    let (code, err) = toryo(&env, &["run", "PG-J", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "PG-J").state, St::WaitingFinalApproval, "{err}");
+    let plans: Vec<_> = approvals(&env, "PG-J")
+        .into_iter()
+        .filter(|a| a.0 == "plan")
+        .collect();
+    assert_eq!(
+        plans,
+        vec![
+            ("plan".into(), 1, "rejected".into(), None),
+            (
+                "plan".into(),
+                2,
+                "approved".into(),
+                Some("auto (plan_gate)".into())
+            ),
+        ]
+    );
+    // the automatic approval came first: a reject now is refused, as today
+    let (code, err) = toryo(
+        &env,
+        &["reject", "PG-J", "--gate", "plan", "--reason", "too late"],
+        &[],
+    );
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("no open Plan gate"), "{err}");
+    assert_eq!(task(&env, "PG-J").state, St::WaitingFinalApproval);
+}
+
+/// `task show --json` and `status` of a task whose run store `task cleanup` removed (its frozen
+/// configuration and attachments with it) still work: `plan_gate` falls back to `human`,
+/// `attachments` to `[]` (XI).
+#[test]
+fn m19_show_and_status_after_cleanup_still_work() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-K");
+    let (code, err) = toryo(&env, &["task", "cleanup", "PG-K", "--force"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!task(&env, "PG-K").run_store.exists());
+    let doc = show(&env, "PG-K");
+    assert_eq!(doc["plan_gate"], "human", "{doc}");
+    assert_eq!(doc["attachments"], json!([]), "{doc}");
+    let st = status_out(&env, "PG-K");
+    assert!(st.contains("PG-K") && st.contains("Cancelled"), "{st}");
 }

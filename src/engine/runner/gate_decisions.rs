@@ -19,6 +19,42 @@ pub fn approve_now(
     kind: GateKind,
     expect: Option<&str>,
 ) -> Result<()> {
+    approve_as(store, rec, t, kind, expect, &store::whoami())
+}
+
+/// M19 (D-3): who `plan_gate: auto` records as the approver.
+pub const AUTO_APPROVER: &str = "auto (plan_gate)";
+
+/// M19-C2 (AC-13, AC-15): `plan_gate: auto` approves the plan gate that is open now — through
+/// the same code as `toryo approve`, with the digest of that occurrence as `--expect` — records
+/// [`AUTO_APPROVER`] and writes `gate_auto_approved`. Only ever the plan gate: the final gate is
+/// never approved automatically.
+pub fn auto_approve_plan(store: &Store, rec: &Recorder, t: &TaskRow) -> Result<()> {
+    let gate = t
+        .machine
+        .gate()
+        .filter(|g| g.kind == GateKind::Plan)
+        .with_context(|| format!("{}: no open plan gate (state {:?})", t.id, t.state))?
+        .clone();
+    let digest = gate_digest(store, &t.id, GateKind::Plan, gate.occurrence)?;
+    approve_as(store, rec, t, GateKind::Plan, Some(&digest), AUTO_APPROVER)?;
+    rec.emit(crate::engine::flight::EngineEvent::GateAutoApproved {
+        gate: gate_name(GateKind::Plan).into(),
+        occurrence: gate.occurrence,
+        subject_digest: digest,
+    });
+    Ok(())
+}
+
+/// [`approve_now`] with `approver` recorded on the approval and in DECISIONS.md.
+fn approve_as(
+    store: &Store,
+    rec: &Recorder,
+    t: &TaskRow,
+    kind: GateKind,
+    expect: Option<&str>,
+    approver: &str,
+) -> Result<()> {
     let gate = t
         .machine
         .gate()
@@ -75,8 +111,8 @@ pub fn approve_now(
             }
         }
     };
-    let (i, name) = (t.id.clone(), e.name());
-    let m = store.call(move |tx| store::transition(tx, &i, e))?;
+    let (i, name, by) = (t.id.clone(), e.name(), approver.to_string());
+    let m = store.call(move |tx| store::transition_by(tx, &i, e, &by))?;
     rec.transition(t.state, name, &m, true, false);
     let digest = gate_digest(store, &t.id, kind, gate.occurrence).unwrap_or_default();
     crate::engine::decisions::append(
@@ -88,7 +124,7 @@ pub fn approve_now(
             gate.occurrence,
             &gate.subject[..12.min(gate.subject.len())],
             &digest[..12.min(digest.len())],
-            store::whoami()
+            approver
         ),
     )?;
     Ok(())

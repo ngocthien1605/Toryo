@@ -431,7 +431,11 @@ fn drive_inner(
             && matches!(
                 t.state,
                 PipelineState::WaitingPlanApproval | PipelineState::WaitingFinalApproval
-            ));
+            )
+            // M19-C4 (AC-15): an open plan gate of a `plan_gate: auto` task is the engine's to
+            // approve — after a crash or a stop too
+            && !(t.state == PipelineState::WaitingPlanApproval
+                && frozen_config(&t)?.plan_gate == toryo::config::PlanGate::Auto));
     let end = if waiting {
         if t.state.is_terminal() {
             RunEnd::Done(t.state)
@@ -1272,6 +1276,24 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
                 toryo::engine::redgreen::summary_words(rg)
             );
         }
+        // M19-C2 (AC-13): a `plan_gate: auto` task says so, and which plan Toryo approved
+        if frozen_plan_gate(&t)? == toryo::config::PlanGate::Auto {
+            let i = t.id.clone();
+            let last: Option<u32> = st.read(move |tx| {
+                Ok(tx.query_row(
+                    "SELECT MAX(occurrence) FROM approvals WHERE task_id = ?1 AND gate = 'plan' AND approved_by = ?2",
+                    rusqlite::params![i, toryo::engine::runner::AUTO_APPROVER],
+                    |r| r.get(0),
+                )?)
+            })?;
+            toryo::outln!(
+                "               plan gate: auto — {}",
+                match last {
+                    Some(n) => format!("approved automatically (occurrence {n})"),
+                    None => "Toryo approves a valid plan; the final gate is a human's".into(),
+                }
+            );
+        }
         // M17-B13 (AC-27): the best-of-N fan-out, its winner and how it was chosen
         if let Some(fan) = &f.fanout {
             for l in views::fanout_lines(fan) {
@@ -1307,6 +1329,15 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// M19-C1: the task's frozen plan gate — `human` once `task cleanup` removed its run store
+/// (its frozen configuration with it); any other failure to read it is an error.
+fn frozen_plan_gate(t: &store::TaskRow) -> Result<toryo::config::PlanGate> {
+    if !t.run_store.exists() {
+        return Ok(toryo::config::PlanGate::Human);
+    }
+    Ok(frozen_config(t)?.plan_gate)
+}
+
 fn show(id: &str, json: bool) -> Result<i32> {
     let st = store()?;
     let t = read_task(&st, id)?;
@@ -1320,10 +1351,14 @@ fn show(id: &str, json: bool) -> Result<i32> {
         let events = toryo::engine::flight::events_path(&t);
         let mut doc = views::show_json(task, &t, &atts, &usage, &ap, &events);
         // M19-B2 (AC-6, contract §1.5): the frozen attachments (`[]` without any, edge case 21)
-        doc["attachments"] =
-            serde_json::to_value(toryo::engine::attachments::manifest_of(&st, &t)?.attachments)?;
+        // (a task `task cleanup` removed the run store of has neither: `[]`)
+        doc["attachments"] = if t.run_store.exists() {
+            serde_json::to_value(toryo::engine::attachments::manifest_of(&st, &t)?.attachments)?
+        } else {
+            serde_json::json!([])
+        };
         // M19-C1 (AC-12): the frozen plan gate (`human` for a task created before M19)
-        doc["plan_gate"] = frozen_config(&t)?.plan_gate.as_str().into();
+        doc["plan_gate"] = frozen_plan_gate(&t)?.as_str().into();
         // M11-E3: the environments this task deployed to (only then)
         let envs = environments(&st, Some(id))?;
         if !envs.is_empty() {
