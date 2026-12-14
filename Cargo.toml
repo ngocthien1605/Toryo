@@ -1,6 +1,6 @@
 [package]
 name = "toryo"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Toryo (棟梁) — orchestrates Claude Code and Codex through a gated, verified workflow (plan v0.8; M0–M12)"

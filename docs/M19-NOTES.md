@@ -1,0 +1,40 @@
+# M19 — notes (attachments, automatic plan gate, per-task seats, rustshot contract v1)
+
+The specification is `docs/tasks/M19/TASK.md`; the machine interface is `docs/contracts/rustshot-v1.md`
+(frozen; never edited here). Decisions are in `docs/DECISIONS.md` (X64 onward). This file is the session's
+memory: the progress log, the decisions taken without the owner, the contract proposals, the AC → test and
+edge case → test tables, and the owner's manual checks.
+
+**Baseline** (branch `claude/dreamy-johnson-8sdrvp` from `main` @ `e3e574b`, Linux container):
+`cargo test --locked` — **974 passed, 0 failed, 8 ignored**.
+
+## The owner's answers (one round, before any code, 2026-12-14)
+
+1. `toryo doctor --json` printed a top-level array, which cannot hold `"contract": 1`: it becomes an object
+   `{"contract": 1, "checks": [ … ]}` (the array of before, unchanged, under `checks`). The one existing
+   assertion that read the array (`tests/m11_trust.rs`) reads `checks`.
+2. Exit code 1 for an error only for the new JSON commands (`contract`, `task check`, `task create --json`);
+   every other command keeps exit 2 for a runtime error (see Contract proposals, P-1).
+
+## Progress
+
+| Task | Commit | Tests | Next |
+|---|---|---|---|
+| A1 `contract --json`, version 0.13.0 | see `git log --grep M19-A1` | `m19_contract::m19_ac01_*`, `m19_ec20_*`, `contract::tests` (3) | A2 |
+
+## Decided without the owner
+
+- **XA (version):** `Cargo.toml` goes from 0.12.0 to **0.13.0** with M19: the contract's example names
+  0.13.0, and rustshot names the Toryo version it needs from `version`. Evidence records stay valid (the
+  Toryo version is information, not a key — `evidence::tests::a_record_of_an_older_toryo_stays_valid`).
+- **XB (`toryo contract` without `--json`):** one human line on stdout (number, version, commit, features);
+  only `--json` is the contract.
+
+## Contract proposals
+
+- **P-1 (exit codes, §0.4):** today every runtime error of Toryo exits **2** (16 existing tests rely on it);
+  the contract says 1 = error, 2 = clap usage. Implemented (owner's answer 2): exit 1 for `contract`,
+  `task check` and `task create --json`; every other command keeps 2 for a runtime error. rustshot should
+  treat 2 from `approve`, `reject`, `stop`, `resume`, `task cleanup`, `task show`, `run` as an error and show
+  stderr's last line. Proposal: either the contract says so, or a later milestone moves every runtime error
+  to 1 (changing those 16 assertions).
