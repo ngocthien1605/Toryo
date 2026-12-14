@@ -743,7 +743,7 @@ fn m19_contract_s0_4_task_active_exits_3() {
     assert_eq!(scode, 0, "{serr}");
 }
 
-/// AC-21: the contract file is byte-identical to the owner's copy (commit e3e574b) — no session
+/// AC-21: the contract file is byte-identical to the owner's copy (commit e3e574b, plus the owner's amendment 1 of 2026-12-15) — no session
 /// edits it (D-5). On Windows a checkout must not convert its line endings: the hash is of the
 /// committed bytes, so CRLF is turned back into LF before hashing.
 #[test]
@@ -753,6 +753,6 @@ fn m19_ac21_the_contract_file_is_the_owners_copy() {
     let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
     assert_eq!(
         toryo::engine::task::sha256_hex(text.as_bytes()),
-        "63c407f3fa84035ccfe214a0d1479fedc4f7daef1d0ac2f505058f61cc227bb6"
+        "459cfd538b06248f80cbd970ffd98ed86122c3f8e0e3a100b6c44f8e0ec05d1b"
     );
 }

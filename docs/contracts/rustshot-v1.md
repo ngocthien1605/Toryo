@@ -209,3 +209,72 @@ These rules hold with `auto`:
   1. the `agent.toryo_path` setting;
   2. `toryo.exe` next to `rustshot.exe`;
   3. `PATH`.
+
+## 5. Amendment 1 (2026-12-15, owner) — shapes taken from Toryo M19
+
+This section documents shapes that already exist in Toryo M19, and fixes what follows each decision. It adds no
+new command and no new key, so `"contract"` stays `1`. Where §1–§4 and this section differ, this section wins.
+
+### 5.1 Exit codes (contract proposal P-1)
+
+- `contract`, `task check` and `task create --json` exit `1` on a runtime error, as §0.4 says.
+- Every other command may still exit `2` for a runtime error, not only for a usage error.
+- rustshot therefore treats **any non-zero exit** of those commands as a failure. It does not tell a usage error
+  from a runtime error by the code alone. It shows stderr's last line as inert text.
+
+### 5.2 One line of `events_file`
+
+```json
+{ "v": 1, "seq": 42, "ts": "2026-12-15T01:02:03Z", "task": "RS-…", "generation": 7,
+  "type": "stage_finished", "stage": "implement", "attempt": 1, "status": "succeeded" }
+```
+
+The envelope keys are `v`, `seq` (increasing per task, gaps allowed), `ts` (RFC 3339, UTC), `task` and
+`generation`. The event's own fields sit **next to** `type`, on the same level.
+
+The fields rustshot may rely on, by `type`:
+
+| `type` | Fields |
+|---|---|
+| `state_changed` | `from`, `to` (state names of §3), `event` |
+| `stage_started` | `stage`, `attempt`, `profile` (optional) |
+| `stage_finished` | `stage`, `attempt`, `status` (`running`, `succeeded`, `failed`, `interrupted` or `cancelled`), `error_class` (optional) |
+| `verify_command` | `name`, `exit` (integer or null), `timed_out`, `ok` |
+| `gate_opened` | `gate` (`plan` / `final`), `occurrence` |
+| `gate_auto_approved` | `gate`, `occurrence`, `subject_digest` |
+| `run_ended` | `state`, `next_action`; optional: `from`, `error`, `outcome` (`done`, `waiting`, `stopped`, `error` or `panicked`), `exit_code` |
+
+Every other type is ignored or shown only in a raw log view. In particular, **there are no** `task_created`,
+`gate_approved`, `gate_rejected`, `resumed` or `task_cleaned` events. A human decision shows up as a
+`state_changed` event and in `task show`'s `gates[]` (`status`: `open`, `approved`, `rejected` or
+`superseded`).
+
+### 5.3 `VERIFY_RESULT.json`
+
+```json
+{ "head": "<sha>", "tree": "<sha>", "pass": true, "boundary": "…",
+  "commands": [ { "name": "test", "argv": ["cargo","test"], "exit": 0, "ms": 81234,
+                  "output_tail": "…", "kind": "…" } ],
+  "red_green": { … }, "scope": "compile", "mutated": null }
+```
+
+- `pass` and `commands[]` (`name`, `exit`, `ms`, `output_tail`) are what rustshot shows.
+- `red_green` and `scope` may be missing.
+- Any other key is ignored.
+- The whole file is untrusted text (§2).
+
+### 5.4 `base_sha`
+
+`task show` has no `base_sha`. rustshot keeps the `base_sha` that `task create --json` printed, and its index is
+the source for the Diff tab.
+
+### 5.5 What runs after a decision
+
+| Decision | What the command does | What rustshot does next |
+|---|---|---|
+| `approve --gate final --expect …` | Completes the task. Nothing runs after it. | Nothing |
+| `approve --gate plan --expect …` (human plan gate) | Records the approval. Does not drive the task. | Starts a detached `toryo run <ID>` |
+| `reject --gate plan\|final --reason …` | Records the rejection. The task waits, with no owner, for its revision. | Starts a detached `toryo run <ID>`, so the revision starts without another click |
+| `stop <ID>` | Asks the owner to stop, and waits for the answer. | Nothing. **Resume** continues it later. |
+| `resume <ID> [--note …]` | **Recovers and drives the task itself, up to the next gate or escalation.** It can run for hours. | Starts it **detached**, in the same way as `run`, with its output in the task's log file. rustshot does **not** start another `run` after a resume, because a second one would be refused with `task_active`. |
+| `task cleanup <ID>` | Removes the worktree and the branch, with `--force` as needed. | Removes the task from its index |
