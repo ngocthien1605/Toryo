@@ -153,6 +153,14 @@ pub struct FakeCall {
     pub resume: Option<String>,
     /// The context file's content at call time (§7), if the session had one.
     pub context: Option<String>,
+    /// M19-B3: the turn's attachments (absolute paths).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub attachments: Vec<PathBuf>,
+    /// M19-B3: what the real launch of this profile's kind would add for them
+    /// ([`super::attach::delivery`]): `--image=…` options for Codex, `--add-dir <folder>` for
+    /// Claude. A delivery that cannot be made is `error: …` and fails the turn.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub delivery: Vec<String>,
 }
 
 #[derive(Default)]
@@ -297,6 +305,7 @@ impl AgentSession for FakeSession {
             None => vec![key_p.clone(), role.to_string()],
         };
         let key_p = keys[0].clone();
+        let refused: Option<String>;
         let turn = {
             let mut s = self.adapter.shared.lock().expect("lock");
             let key = keys
@@ -304,6 +313,11 @@ impl AgentSession for FakeSession {
                 .find(|k| s.queues.contains_key(*k))
                 .cloned()
                 .unwrap_or_else(|| role.to_string());
+            // M19-B3: the delivery of the real adapter of this kind (a resumed session: Codex
+            // `exec resume` takes no `--image`)
+            let resumed = self.turns > 0 || self.req.resume.is_some();
+            let delivery = super::attach::delivery(self.adapter.kind, &input.attachments, resumed);
+            refused = delivery.as_ref().err().map(|e| format!("{e:#}"));
             s.calls.push(FakeCall {
                 key: key.clone(),
                 profile: self.adapter.profile.clone(),
@@ -319,6 +333,11 @@ impl AgentSession for FakeSession {
                     .context_file
                     .as_ref()
                     .and_then(|f| std::fs::read_to_string(f).ok()),
+                attachments: input.attachments.clone(),
+                delivery: match &delivery {
+                    Ok(d) => d.clone(),
+                    Err(e) => vec![format!("error: {e:#}")],
+                },
             });
             s.queues.get_mut(&key).and_then(VecDeque::pop_front)
         };
@@ -330,9 +349,14 @@ impl AgentSession for FakeSession {
                 .join(format!("{}.prompt.md", input.label)),
             &input.prompt,
         )?;
-        self.pending = match turn {
-            Some(t) => t.steps.into_iter().collect(),
-            None => VecDeque::from([FakeStep::Fail {
+        self.pending = match (turn, refused) {
+            // like the real adapter: a delivery that cannot be made refuses the turn (fail closed)
+            (_, Some(why)) => VecDeque::from([FakeStep::Fail {
+                class: ErrorClass::PolicyRefusal,
+                detail: format!("preflight: {why}"),
+            }]),
+            (Some(t), None) => t.steps.into_iter().collect(),
+            (None, None) => VecDeque::from([FakeStep::Fail {
                 class: ErrorClass::Unknown,
                 detail: format!("fake script has no turn left for `{key_p}` / `{role}`"),
             }]),

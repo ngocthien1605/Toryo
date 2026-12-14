@@ -715,6 +715,7 @@ impl<'a> Engine<'a> {
             label: format!("{stage}-{}", a.attempt),
             env,
             echo: true,
+            attachments: Vec::new(),
         };
         Ok(Ok(Some(Prepared {
             c: c.clone(),
@@ -1563,6 +1564,7 @@ impl<'a> Engine<'a> {
                     label: format!("select-{}-{corrections}", a.attempt),
                     echo: true,
                     env: BTreeMap::new(),
+                    attachments: Vec::new(),
                 },
                 self.limits(),
                 hooks,

@@ -1053,6 +1053,7 @@ fn implement_turn(
                     label: label.clone(),
                     env: c.task_env.clone(),
                     echo: true,
+                    attachments: Vec::new(),
                 },
                 TurnLimits {
                     max: Duration::from_secs(30 * 60),

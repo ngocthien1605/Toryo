@@ -183,6 +183,9 @@ pub struct TurnInput {
     pub env: BTreeMap<String, String>,
     /// Echo the stream to the console.
     pub echo: bool,
+    /// M19 (D-2): the task's attachments, absolute paths (`<run store>/attachments/att-<n>.<ext>`);
+    /// each adapter delivers them its own way ([`crate::agents::attach`]).
+    pub attachments: Vec<std::path::PathBuf>,
 }
 
 /// Bounds for `run_to_completion`.

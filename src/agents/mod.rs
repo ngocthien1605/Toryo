@@ -5,6 +5,7 @@
 //! exercised and their output captured as fixtures.
 
 pub mod adapter;
+pub mod attach;
 pub mod claude;
 pub mod cli;
 pub mod codex;

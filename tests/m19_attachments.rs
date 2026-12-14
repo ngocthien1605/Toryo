@@ -372,3 +372,69 @@ fn m19_ec21_a_task_without_attachments_shows_an_empty_list() {
     assert_eq!(v["attachments"], json!([]));
     assert!(!task(&env, "NO-1").run_store.join("attachments").exists());
 }
+
+// ── B3: the turn's attachments, recorded by the fake adapter ────────────────────────────────
+
+/// B3: a fake agent records the turn's attachments and the delivery the real launch of its kind
+/// would add: `--image=<path>` per attachment for a fresh Codex exec, none on resume (edge case 7),
+/// `--add-dir <folder>` for Claude; a path the delivery cannot take fails the turn closed.
+#[tokio::test]
+async fn m19_b3_the_fake_adapter_records_attachments_and_their_delivery() {
+    use toryo::agents::adapter::AgentAdapter;
+    use toryo::agents::fake::{FakeAgentAdapter, FakeScript};
+    use toryo::config::ProfileKind;
+    use toryo::domain::{OpenSession, Role, TurnInput};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("runs").join("T-1").join("attachments");
+    let att = vec![dir.join("att-1.png"), dir.join("att-2.jpg")];
+    let script: FakeScript = serde_json::from_value(json!({"turns": {}})).unwrap();
+    let fake = FakeAgentAdapter::new(script);
+    let open = |resume: Option<&str>| OpenSession {
+        profile: "p".into(),
+        role: Role::Planner,
+        cwd: tmp.path().to_path_buf(),
+        run_store: None,
+        capture_dir: tmp.path().join("cap"),
+        schema: None,
+        context_file: None,
+        model: None,
+        resume: resume.map(str::to_string),
+    };
+    let input = |a: &[PathBuf]| TurnInput {
+        prompt: "p".into(),
+        label: "plan-1".into(),
+        attachments: a.to_vec(),
+        ..Default::default()
+    };
+    let codex = fake.for_profile("cx", ProfileKind::Codex);
+    let mut s = codex.open(open(None)).await.unwrap();
+    s.start_turn(input(&att)).await.unwrap();
+    let mut s = codex.open(open(Some("th-1"))).await.unwrap();
+    s.start_turn(input(&att)).await.unwrap();
+    let claude = fake.for_profile("cl", ProfileKind::Claude);
+    let mut s = claude.open(open(None)).await.unwrap();
+    s.start_turn(input(&att)).await.unwrap();
+    let mut s = codex.open(open(None)).await.unwrap();
+    s.start_turn(input(&[PathBuf::from("relative.png")]))
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    assert_eq!(calls[0].attachments, att);
+    assert_eq!(
+        calls[0].delivery,
+        vec![
+            format!("--image={}", att[0].display()),
+            format!("--image={}", att[1].display())
+        ]
+    );
+    assert!(calls[1].delivery.is_empty(), "{:?}", calls[1].delivery);
+    assert_eq!(
+        calls[2].delivery,
+        vec!["--add-dir".to_string(), dir.display().to_string()]
+    );
+    assert!(
+        calls[3].delivery[0].starts_with("error: "),
+        "{:?}",
+        calls[3]
+    );
+}

@@ -55,6 +55,7 @@ impl<'a> Engine<'a> {
                 // (no TEMP/TMP of its own: R46 redirects the implementer's; R23-23 removed an empty
                 // `capture_env` that suggested otherwise)
                 env: BTreeMap::new(),
+                attachments: Vec::new(),
             },
             self.limits(),
             hooks,

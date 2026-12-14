@@ -394,6 +394,7 @@ fn split(cli: &Cli, s: &Split) -> Result<i32> {
             label: "split".into(),
             env: Default::default(),
             echo: true,
+            attachments: Vec::new(),
         },
         TurnLimits {
             max: Duration::from_secs(60 * t.agent_stage_max_min.unwrap_or(30)),
