@@ -10,6 +10,7 @@
 //! the verify boundary (the probe writes a scratch folder), or the base-commit checks (they stay in
 //! `create`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Result};
@@ -34,6 +35,8 @@ pub struct Request {
     /// `--plan-gate` as given (M19-C1): `human` or `auto`; `None`: `human`. A string, so that
     /// another value is a problem of class `plan_gate`, not a usage error.
     pub plan_gate: Option<String>,
+    /// `--seat <role>=<profile>` as given, in order (M19-D1).
+    pub seats: Vec<String>,
 }
 
 /// A request that passed: everything `create` needs.
@@ -329,8 +332,13 @@ pub fn check(
             g
         }
     };
+    // M19-D1 (AC-17, AC-18): the seat overrides, applied to the configuration
     let cfg = cfg.map(|mut c| {
         c.plan_gate = plan_gate.unwrap_or_default();
+        let (seats, found) = seat_overrides(&c, &req.seats);
+        problems.extend(found);
+        c.seats = seats;
+        c.apply_seats();
         c
     });
     // the configuration on this machine
@@ -339,6 +347,17 @@ pub fn check(
         match roles(c) {
             Ok(r) => seats = Some(r),
             Err(e) => problems.push(problem(C::Config, &e)),
+        }
+        // M19-D3 (AC-19, edge case 15): `reviewer-differs-from-builder` judges the seats as
+        // overridden — only when `--seat` is given, so a task without it is checked as before
+        if let (false, Some((_, imps, reviewer))) = (req.seats.is_empty(), &seats) {
+            if let Some(m) = same_kind_seats(c, imps, reviewer) {
+                match reviewer_level(c) {
+                    crate::team::Level::Error => problems.push(Problem::new(C::Seat, m)),
+                    crate::team::Level::Warn => warnings.push(m),
+                    crate::team::Level::Off => {}
+                }
+            }
         }
         if let Err(e) = machine_admission(c) {
             problems.push(problem(C::Config, &e));
@@ -394,6 +413,72 @@ pub fn check(
         warnings,
         attach,
         attachments,
+    })
+}
+
+/// M19-D1 (AC-17, AC-18): `--seat <role>=<profile>` → the overrides, and the problems (class
+/// `seat`): a value without `=`, an unknown role, a role given twice, a profile the machine
+/// config does not define, and an implementer override next to best-of-N `candidates`.
+fn seat_overrides(cfg: &Effective, given: &[String]) -> (BTreeMap<String, String>, Vec<Problem>) {
+    let (mut seats, mut problems) = (BTreeMap::new(), Vec::new());
+    let mut bad = |m: String| problems.push(Problem::new(C::Seat, m));
+    for g in given {
+        let Some((role, profile)) = g.split_once('=') else {
+            bad(format!("--seat {g:?}: write it as <role>=<profile>"));
+            continue;
+        };
+        if !crate::config::SEAT_ROLES.contains(&role) {
+            bad(format!(
+                "--seat {g:?}: unknown role `{role}` — the seats are {}",
+                crate::config::SEAT_ROLES.join(", ")
+            ));
+            continue;
+        }
+        if seats.contains_key(role) {
+            bad(format!("--seat {g:?}: the {role} seat is given twice"));
+            continue;
+        }
+        if cfg.profile(profile).is_err() {
+            bad(format!(
+                "--seat {g:?}: the machine config defines no profile `{profile}`"
+            ));
+            continue;
+        }
+        let candidates = cfg
+            .repo
+            .roles
+            .get("implementer")
+            .and_then(|r| r.candidates.as_ref())
+            .is_some_and(|c| !c.is_empty());
+        if role == "implementer" && candidates {
+            bad(format!(
+                "--seat {g:?}: the implementer seat has best-of-N `candidates` in this configuration — an override would leave them meaningless; remove `candidates` or leave out --seat implementer"
+            ));
+            continue;
+        }
+        seats.insert(role.to_string(), profile.to_string());
+    }
+    (seats, problems)
+}
+
+/// `checks.reviewer-differs-from-builder` of the org chart; `warn` without one (M11-C3).
+fn reviewer_level(cfg: &Effective) -> crate::team::Level {
+    cfg.team
+        .as_ref()
+        .map(|t| t.checks.reviewer_differs_from_builder)
+        .unwrap_or(crate::team::Level::Warn)
+}
+
+/// M19-D3: the reviewer seat and the implementer's primary profile are of one kind — the reason
+/// in Toryo's words, else `None`.
+fn same_kind_seats(cfg: &Effective, implementers: &[String], reviewer: &str) -> Option<String> {
+    let primary = implementers.first()?;
+    let (a, b) = (cfg.profile(primary).ok()?, cfg.profile(reviewer).ok()?);
+    (a.kind == b.kind).then(|| {
+        format!(
+            "reviewer-differs-from-builder: the implementer {primary} and the reviewer {reviewer} are both {:?} — give one of the seats a profile of another kind",
+            a.kind
+        )
     })
 }
 

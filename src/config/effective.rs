@@ -62,6 +62,11 @@ pub struct Effective {
     /// without the flag keeps the M17 digest (AC-16). Never read from a file.
     #[serde(skip_serializing_if = "PlanGate::is_human")]
     pub plan_gate: PlanGate,
+    /// M19 (D-4): the task's seat overrides (`--seat <role>=<profile>`), set at `task create`,
+    /// frozen and hashed with the task and applied to `repo.roles` ([`Self::apply_seats`]);
+    /// left out of the canonical JSON when empty (AC-16). Never read from a file.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub seats: BTreeMap<String, String>,
     #[serde(skip)]
     pub repo_path: PathBuf,
     #[serde(skip)]
@@ -77,7 +82,38 @@ pub struct Effective {
     pub files: Vec<crate::team::FileRead>,
 }
 
+/// M19 (D-4): the seats `--seat` may name.
+pub const SEAT_ROLES: [&str; 3] = ["planner", "implementer", "reviewer"];
+
 impl Effective {
+    /// M19 (D-4): put the seat overrides into `repo.roles`: the seat's profile is replaced and
+    /// its `model` dropped (it was chosen for the configured profile, X-decision XK); the
+    /// implementer keeps its `fallback` list (the task's chain leaves the new primary out where it
+    /// repeats, [`crate::engine::task::roles`]). A seat the file does not configure (the
+    /// reviewer) is added. Idempotent: a frozen configuration has them applied already.
+    pub fn apply_seats(&mut self) {
+        for (role, profile) in &self.seats {
+            match self.repo.roles.get_mut(role) {
+                Some(r) if &r.profile == profile => {}
+                Some(r) => {
+                    r.profile = profile.clone();
+                    r.model = None;
+                }
+                None => {
+                    self.repo.roles.insert(
+                        role.clone(),
+                        Role {
+                            profile: profile.clone(),
+                            model: None,
+                            fallback: None,
+                            candidates: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     pub fn load(repo_path: &Path, machine_path: Option<&Path>) -> Result<Self> {
         let bytes =
             std::fs::read(repo_path).with_context(|| format!("reading {}", repo_path.display()))?;
@@ -220,6 +256,7 @@ impl Effective {
             team,
             build_entries: Vec::new(),
             plan_gate: PlanGate::Human,
+            seats: BTreeMap::new(),
             repo_path: repo_path.to_path_buf(),
             machine_path: used_machine,
             origins,
@@ -338,6 +375,8 @@ impl Effective {
             build_entries: Vec<BuildEntry>,
             #[serde(default)]
             plan_gate: PlanGate,
+            #[serde(default)]
+            seats: BTreeMap<String, String>,
         }
         let f: Frozen =
             serde_json::from_str(canonical_json).context("parsing the frozen config.json")?;
@@ -349,6 +388,7 @@ impl Effective {
             team: f.team,
             build_entries: f.build_entries,
             plan_gate: f.plan_gate,
+            seats: f.seats,
             repo_path: origin.to_path_buf(),
             machine_path: None,
             origins: Origins::default(),

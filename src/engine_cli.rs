@@ -118,6 +118,11 @@ pub enum TaskCmd {
         /// approves a valid plan itself and runs on). The final gate always waits for a human
         #[arg(long = "plan-gate", value_name = "human|auto")]
         plan_gate: Option<String>,
+        /// The profile of a seat for this task only: `planner=<profile>`, `implementer=<profile>`
+        /// or `reviewer=<profile>` (a profile of the machine config; each seat once). Frozen with
+        /// the task; an implementer override keeps the configured fallback chain
+        #[arg(long = "seat", value_name = "ROLE=PROFILE")]
+        seat: Vec<String>,
         /// One JSON document on stdout: `{ "contract", "ok", … }` or `{ "contract", "ok": false,
         /// "problems": [ … ] }`; human lines go to stderr
         #[arg(long)]
@@ -141,6 +146,11 @@ pub enum TaskCmd {
         /// approves a valid plan itself and runs on). The final gate always waits for a human
         #[arg(long = "plan-gate", value_name = "human|auto")]
         plan_gate: Option<String>,
+        /// The profile of a seat for this task only: `planner=<profile>`, `implementer=<profile>`
+        /// or `reviewer=<profile>` (a profile of the machine config; each seat once). Frozen with
+        /// the task; an implementer override keeps the configured fallback chain
+        #[arg(long = "seat", value_name = "ROLE=PROFILE")]
+        seat: Vec<String>,
         /// Base branch/commit (default: the repo's current branch)
         #[arg(long)]
         base: Option<String>,
@@ -498,6 +508,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             repo,
             attach,
             plan_gate,
+            seat,
             json,
         } => task_check(
             cli,
@@ -507,6 +518,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 repo: repo.clone(),
                 attach: attach.clone(),
                 plan_gate: plan_gate.clone(),
+                seats: seat.clone(),
             },
             *json,
         ),
@@ -516,6 +528,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             repo,
             attach,
             plan_gate,
+            seat,
             base,
             max_fix_cycles,
             json,
@@ -526,6 +539,7 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
                 repo: repo.clone(),
                 attach: attach.clone(),
                 plan_gate: plan_gate.clone(),
+                seats: seat.clone(),
             };
             task_create(cli, &req, base.clone(), *max_fix_cycles, *json)
         }
@@ -645,6 +659,16 @@ fn task_create(
         let config_problem = |e: anyhow::Error| vec![task_check::problem_of(&e)];
         let st = store().map_err(config_problem)?;
         let checked = task_check::check(load_config(cli), Some(&st), req)?;
+        // the check's warnings, as human lines (the "no effect" notes `task::create` prints itself)
+        let notes: Vec<String> = checked
+            .cfg
+            .keys_without_effect()
+            .into_iter()
+            .map(toryo::config::Effective::no_effect_line)
+            .collect();
+        for w in checked.warnings.iter().filter(|w| !notes.contains(w)) {
+            toryo::errln!("WARNING: {w}");
+        }
         // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
         // takes back what was made (the second one ends the process, as in X29)
         lock::catch_interrupt();
@@ -770,6 +794,19 @@ fn task_config(cli: &Cli, id: &str, reload: bool, expect: Option<&str>) -> Resul
     // configuration — recomputed against the task's own base commit (the refusals follow below)
     // M19-C1 (AC-12): the plan gate is the task's, never the files' — kept across a reload
     new.plan_gate = old.plan_gate;
+    // M19-D1 (edge case 14): so are the seat overrides — applied over the new files
+    new.seats = old.seats.clone();
+    if new.seats.contains_key("implementer")
+        && new
+            .repo
+            .roles
+            .get("implementer")
+            .and_then(|r| r.candidates.as_ref())
+            .is_some_and(|c| !c.is_empty())
+    {
+        bail!("{id}: the task's --seat implementer override cannot go with best-of-N `candidates`, which the configuration now has; nothing was changed. Remove `candidates` and reload again");
+    }
+    new.apply_seats();
     new.build_entries = task::build_entries(
         &new,
         &toryo::git::default_gitcmd()?,
@@ -1357,6 +1394,13 @@ fn show(id: &str, json: bool) -> Result<i32> {
         } else {
             serde_json::json!([])
         };
+        // M19-D1 (AC-17, contract §1.5): the task's seats as frozen (with any --seat override;
+        // a task created before M19: its configured profiles, edge case 21)
+        doc["seats"] = serde_json::json!({
+            "planner": t.planner,
+            "implementer": t.implementers.first(),
+            "reviewer": t.reviewer,
+        });
         // M19-C1 (AC-12): the frozen plan gate (`human` for a task created before M19)
         doc["plan_gate"] = frozen_plan_gate(&t)?.as_str().into();
         // M11-E3: the environments this task deployed to (only then)

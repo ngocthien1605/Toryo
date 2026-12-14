@@ -34,7 +34,8 @@ edge case → test tables, and the owner's manual checks.
 | B8 `context show` lists each attachment (file, bytes, SHA-256, delivery); the note and path lines in every context | `bb0444e` | `m19_ac11_context_show_lists_the_attachments_and_their_delivery` (1017 passed) | C1 |
 | CI fix: a case collision is one `task_exists` problem (Windows, R23-17); `is_link` without `needless_bool` (clippy 1.100) | `ab97916` | `m19_contract::m19_a_case_collision_is_one_task_exists_problem_without_remove_it` (1021 passed) | C1 |
 | C1 `--plan-gate auto\|human` (class `plan_gate`), frozen in `Effective` (left out when `human`), shown by check, create and `task show`, kept by `--reload`; event `gate_auto_approved` defined | `30af697` | `m19_plan_gate::m19_ac12_plan_gate_auto_is_frozen_and_shown`, `m19_ac12_another_plan_gate_value_is_class_plan_gate`, `m19_ac12_reload_keeps_the_plan_gate` | C2 |
-| C2–C5 auto approval through `approve_now`'s code (`approve_as`, approver `auto (plan_gate)`, `--expect` = the occurrence's digest), `gate_auto_approved`; final gate human; `resume` approves an open plan gate; `--yes` unchanged; `status` line | see `git log --grep M19-C2` | `m19_plan_gate::m19_ac13_ac14_auto_approves_the_plan_and_waits_at_the_final_gate`, `m19_ac15_resume_approves_a_plan_gate_a_crash_left_open`, `m19_ac16_yes_and_a_task_without_the_flag_behave_as_before`, `m19_ec17_*`, `m19_ec18_*`, `m19_ec19_*`, `m19_show_and_status_after_cleanup_still_work` (1028 passed) | D1 |
+| C2–C5 auto approval through `approve_now`'s code (`approve_as`, approver `auto (plan_gate)`, `--expect` = the occurrence's digest), `gate_auto_approved`; final gate human; `resume` approves an open plan gate; `--yes` unchanged; `status` line | `81abac0` | `m19_plan_gate::m19_ac13_ac14_auto_approves_the_plan_and_waits_at_the_final_gate`, `m19_ac15_resume_approves_a_plan_gate_a_crash_left_open`, `m19_ac16_yes_and_a_task_without_the_flag_behave_as_before`, `m19_ec17_*`, `m19_ec18_*`, `m19_ec19_*`, `m19_show_and_status_after_cleanup_still_work` (1028 passed) | D1 |
+| D1–D4 `--seat role=profile` (class `seat`), frozen in `Effective.seats` and applied to `repo.roles`; `seats` in check, create, show; kept by `--reload`; fallback chain without the override; refused with `candidates`; `reviewer-differs-from-builder` on the overridden seats; R51 through the task's profiles | see `git log --grep M19-D1` | `m19_seats::m19_ac17_a_seat_override_is_frozen_and_shown`, `m19_ac17_bad_seats_are_class_seat`, `m19_ac18_an_implementer_override_keeps_the_fallback_chain_without_it`, `m19_ac18_an_implementer_override_with_candidates_is_refused`, `m19_ec15_reviewer_differs_from_builder_judges_the_overridden_seats`, `m19_ec14_reload_keeps_the_seat_override`, `m19_ac20_the_r51_evidence_check_covers_an_overridden_profile` (1035 passed) | Z1 |
 
 ## Decided without the owner
 
@@ -75,6 +76,17 @@ edge case → test tables, and the owner's manual checks.
   opens (crash point `plan_gate:before_auto_approve`), so a crash or a stop between the two leaves an open
   gate, which `run` or `resume` approves; a human `reject` that lands first wins, and a reject after it is
   refused with today's "no open Plan gate" (edge case 19).
+- **XK (an override drops the seat's `model`):** a role's `model` was chosen for its configured profile (a
+  Claude model name means nothing to a Codex profile), so `--seat` replaces the profile and clears the
+  model: the overridden profile runs with its own default. The implementer's `fallback` list stays as
+  configured; `roles()` leaves the new primary out of it where it repeats.
+- **XL (when `reviewer-differs-from-builder` runs at check):** only when `--seat` is given, so a task without
+  it is checked exactly as before (AC-16); it compares the kinds of the implementer's primary profile and the
+  reviewer. `error` is a `seat` problem; `warn` is a `warnings` entry of `task check --json` and a
+  `WARNING:` line of `task create` (whose JSON keeps the shape of contract §1.3, with no `warnings` key); the
+  run-time check of M11-C3 (the profile that actually built) is unchanged.
+- **XM (reload with `candidates`):** a reload whose files now give the implementer best-of-N `candidates`
+  while the task has `--seat implementer` is refused, nothing changed (the same rule as at create).
 
 ## Contract proposals
 
