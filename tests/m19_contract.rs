@@ -3,6 +3,8 @@
 
 mod common;
 
+#[cfg(feature = "m0-kit")]
+use serde_json::json;
 use serde_json::Value;
 use std::process::Command;
 
@@ -235,6 +237,38 @@ fn refusals(env: &common::Env) -> Vec<(&'static str, Vec<String>, &'static str, 
             "task_exists",
             "already exists",
         ),
+        (
+            "missing attachment",
+            s(&[
+                "--file",
+                "TASK.md",
+                "--id",
+                "AT-1",
+                "--attach",
+                "no-such.png",
+            ]),
+            "attachment",
+            "",
+        ),
+        (
+            "unknown seat role",
+            s(&[
+                "--file",
+                "TASK.md",
+                "--id",
+                "SE-1",
+                "--seat",
+                "builder=claude-max",
+            ]),
+            "seat",
+            "unknown role",
+        ),
+        (
+            "bad plan gate",
+            s(&["--file", "TASK.md", "--id", "PG-1", "--plan-gate", "maybe"]),
+            "plan_gate",
+            "human",
+        ),
     ]
 }
 
@@ -260,7 +294,9 @@ fn m19_ec16_task_check_refusals_have_their_class() {
             "{name}: no `{class}` problem with `{words}`: {v}"
         );
     }
-    assert!(traces(&env, "NA-1").is_empty() && traces(&env, "NF-1").is_empty());
+    for id in ["NA-1", "NF-1", "AT-1", "SE-1", "PG-1"] {
+        assert!(traces(&env, id).is_empty(), "{id}");
+    }
 }
 
 /// AC-4: a configuration that does not load is class `config`.
@@ -365,7 +401,9 @@ fn m19_ac04_check_and_create_refuse_with_the_same_class() {
         assert_eq!(check, create, "{name}");
         assert!(check.iter().any(|c| c == class), "{name}: {check:?}");
     }
-    assert!(traces(&env, "NA-1").is_empty() && traces(&env, "NF-1").is_empty());
+    for id in ["NA-1", "NF-1", "AT-1", "SE-1", "PG-1"] {
+        assert!(traces(&env, id).is_empty(), "{id}");
+    }
 }
 
 /// R23-17 kept by the shared validation (A3): an id taken in another case is refused by the task
@@ -394,4 +432,327 @@ fn m19_a_case_collision_is_one_task_exists_problem_without_remove_it() {
         );
         assert!(!err.contains("remove it"), "{cmd}: {err}");
     }
+}
+
+// ── Z1: conformance, one test per section of the contract ─────────────────────────────────
+
+/// A PNG of a few bytes in the fixture's root.
+#[cfg(feature = "m0-kit")]
+fn png(env: &common::Env, name: &str) -> String {
+    let p = env.root.join(name);
+    let mut b = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    b.extend_from_slice(name.as_bytes());
+    std::fs::write(&p, b).unwrap();
+    p.display().to_string()
+}
+
+/// The attachment entry of contract §1.2: index, file, media_type, bytes, sha256, nothing else.
+#[cfg(feature = "m0-kit")]
+fn attachment_entry_is_conformant(a: &Value, index: u64) {
+    assert_eq!(a["index"], index, "{a}");
+    assert_eq!(a["file"], format!("att-{index}.png"), "{a}");
+    assert_eq!(a["media_type"], "image/png", "{a}");
+    assert!(a["bytes"].as_u64().is_some_and(|b| b > 0), "{a}");
+    let sha = a["sha256"].as_str().unwrap();
+    assert!(
+        sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{a}"
+    );
+    assert_eq!(a.as_object().unwrap().len(), 5, "{a}");
+}
+
+/// Contract §1.2: the passing `task check` document — every key with its type.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_contract_s1_2_the_check_document() {
+    let env = common::setup("codex-openai");
+    let a = png(&env, "a.png");
+    let (code, out, err) = json_cmd(
+        &env,
+        &[
+            "task",
+            "check",
+            "--file",
+            "TASK.md",
+            "--id",
+            "C2-1",
+            "--attach",
+            &a,
+            "--seat",
+            "reviewer=claude-max",
+            "--plan-gate",
+            "auto",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = one_doc(&out);
+    let keys: std::collections::BTreeSet<&str> =
+        v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "acceptance_ids",
+            "attachments",
+            "contract",
+            "id",
+            "ok",
+            "plan_gate",
+            "seats",
+            "title",
+            "warnings"
+        ]
+        .into_iter()
+        .collect(),
+        "{v}"
+    );
+    assert_eq!(
+        (v["contract"].clone(), v["ok"].clone()),
+        (json!(1), json!(true))
+    );
+    assert_eq!(v["id"], "C2-1");
+    assert!(v["title"].is_string());
+    assert_eq!(v["acceptance_ids"], json!(["AC-1", "AC-2", "AC-3"]));
+    attachment_entry_is_conformant(&v["attachments"][0], 1);
+    for seat in ["planner", "implementer", "reviewer"] {
+        assert!(v["seats"][seat].is_string(), "{v}");
+    }
+    assert_eq!(v["plan_gate"], "auto");
+    assert!(v["warnings"].is_array());
+}
+
+/// Contract §1.3: the created-task document — every key with its type; `base_sha` is the commit
+/// of `base`, `events_file` is in the run store, and the attachments are what was copied.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_contract_s1_3_the_created_task_document() {
+    let env = common::setup("codex-openai");
+    let a = png(&env, "a.png");
+    let (code, out, err) = json_cmd(
+        &env,
+        &[
+            "task",
+            "create",
+            "--file",
+            "TASK.md",
+            "--id",
+            "C3-1",
+            "--attach",
+            &a,
+            "--plan-gate",
+            "auto",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = one_doc(&out);
+    let keys: std::collections::BTreeSet<&str> =
+        v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "attachments",
+            "base",
+            "base_sha",
+            "branch",
+            "contract",
+            "events_file",
+            "id",
+            "plan_gate",
+            "run_store",
+            "seats",
+            "state",
+            "title",
+            "worktree"
+        ]
+        .into_iter()
+        .collect(),
+        "{v}"
+    );
+    assert_eq!(v["state"], "New");
+    assert_eq!(v["branch"], "toryo/C3-1");
+    assert_eq!(v["base"], "main");
+    let sha = common::git(&env.repo, &["rev-parse", "main"]);
+    assert_eq!(v["base_sha"], sha.trim());
+    let rs = std::path::PathBuf::from(v["run_store"].as_str().unwrap());
+    assert!(rs.is_dir(), "{v}");
+    assert!(
+        std::path::Path::new(v["events_file"].as_str().unwrap()).starts_with(&rs),
+        "{v}"
+    );
+    assert!(std::path::Path::new(v["worktree"].as_str().unwrap()).is_dir());
+    attachment_entry_is_conformant(&v["attachments"][0], 1);
+    assert!(rs.join("attachments").join("att-1.png").is_file());
+    assert_eq!(v["plan_gate"], "auto");
+    assert_eq!(v["seats"]["implementer"], "codex-openai");
+}
+
+/// Contract §1.5, §1.7, §2, §3: a `plan_gate: auto` task run to its final gate — `task show`
+/// carries the new keys and `gates[]` with its seven fields; `approve --gate final --expect
+/// <first 12 hex of the open gate's subject_digest>` decides it; `events_file` is JSON Lines with
+/// `seq`, `ts` and `type`; every state shown is one of §3's.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates() {
+    use common::*;
+    let env = setup("codex-openai");
+    let (code, _, err) = json_cmd(
+        &env,
+        &[
+            "task",
+            "create",
+            "--file",
+            "TASK.md",
+            "--id",
+            "C5-1",
+            "--plan-gate",
+            "auto",
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let s = script(
+        &env,
+        "c5.json",
+        json!({
+            "planner": [turn(vec![plan()])],
+            "implementer": [turn(vec![write("src/Calculator.psm1", DIVIDE), implementation()])],
+            "reviewer": [turn(vec![approved()])],
+        }),
+    );
+    let (code, err) = toryo(&env, &["run", "C5-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    let show = || {
+        let (code, out, err) = json_cmd(&env, &["task", "show", "C5-1"]);
+        assert_eq!(code, 0, "{err}");
+        one_doc(&out)
+    };
+    let v = show();
+    assert_eq!(v["state"], "WaitingFinalApproval");
+    assert_eq!(v["plan_gate"], "auto");
+    assert_eq!(v["attachments"], json!([]));
+    assert_eq!(v["seats"]["reviewer"], "claude-max");
+    let gates = v["gates"].as_array().unwrap();
+    for g in gates {
+        for k in [
+            "gate",
+            "occurrence",
+            "status",
+            "subject_digest",
+            "reason",
+            "requested_at",
+            "resolved_at",
+        ] {
+            assert!(g.get(k).is_some(), "gates[] lacks `{k}`: {g}");
+        }
+    }
+    let open = gates.iter().find(|g| g["status"] == "open").unwrap();
+    assert_eq!(open["gate"], "final");
+    let digest = open["subject_digest"].as_str().unwrap();
+    // §1.7: a wrong --expect is refused, the right one approves
+    let (code, err) = toryo(
+        &env,
+        &[
+            "approve",
+            "C5-1",
+            "--gate",
+            "final",
+            "--expect",
+            "000000000000",
+        ],
+        &[],
+    );
+    assert_ne!(code, 0, "{err}");
+    assert_eq!(show()["state"], "WaitingFinalApproval");
+    let (code, err) = toryo(
+        &env,
+        &[
+            "approve",
+            "C5-1",
+            "--gate",
+            "final",
+            "--expect",
+            &digest[..12],
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, err) = toryo(&env, &["run", "C5-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(show()["state"], "Completed");
+    // §2: JSON Lines, each with seq, ts and type; seq strictly increasing
+    let text = std::fs::read_to_string(show()["events_file"].as_str().unwrap()).unwrap();
+    let mut last = 0u64;
+    for l in text.lines() {
+        let e: Value = serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"));
+        let seq = e["seq"].as_u64().unwrap();
+        assert!(seq > last, "{l}");
+        last = seq;
+        assert!(e["ts"].is_string() && e["type"].is_string(), "{l}");
+    }
+    assert!(text.contains("\"gate_auto_approved\""), "{text}");
+    // §3: every state the log shows is one of the contract's
+    let states = [
+        "New",
+        "Planning",
+        "WaitingPlanApproval",
+        "Implementing",
+        "Checkpointing",
+        "Verifying",
+        "Fixing",
+        "Reviewing",
+        "WaitingFinalApproval",
+        "Escalated",
+        "Paused",
+        "Completed",
+        "Cancelled",
+        "Failed",
+    ];
+    for l in text.lines() {
+        let e: Value = serde_json::from_str(l).unwrap();
+        if e["type"] == "state_changed" {
+            for k in ["from", "to"] {
+                let s = e[k].as_str().unwrap();
+                assert!(states.contains(&s), "{s}: {l}");
+            }
+        }
+    }
+}
+
+/// Contract §0.4: `3` is `task_active` — a decision on a task a running `run` holds (the M10
+/// behaviour, `engine_e2e`, seen through the contract's eyes).
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_contract_s0_4_task_active_exits_3() {
+    use common::*;
+    let env = setup("codex-openai");
+    create(&env, "C0-1");
+    let s = script(&env, "c0.json", json!({"planner": [turn(vec![hang()])]}));
+    let mut child = spawn(&env, &["run", "C0-1", "--fake-agents", &s], "c0.log");
+    wait_until("the plan stage to run", 60, || {
+        attempts(&env, "C0-1")
+            .iter()
+            .any(|a| a.stage == "plan" && a.status == toryo::engine::store::AttemptStatus::Running)
+    });
+    let (code, err) = toryo(
+        &env,
+        &["reject", "C0-1", "--gate", "plan", "--reason", "x"],
+        &[],
+    );
+    let (scode, serr) = toryo(&env, &["stop", "C0-1"], &[]);
+    let _ = child.wait();
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("task_active"), "{err}");
+    assert_eq!(scode, 0, "{serr}");
+}
+
+/// AC-21: the contract file is byte-identical to the owner's copy (commit e3e574b) — no session
+/// edits it (D-5). On Windows a checkout must not convert its line endings: the hash is of the
+/// committed bytes, so CRLF is turned back into LF before hashing.
+#[test]
+fn m19_ac21_the_contract_file_is_the_owners_copy() {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/contracts/rustshot-v1.md");
+    let bytes = std::fs::read(&p).unwrap();
+    let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+    assert_eq!(
+        toryo::engine::task::sha256_hex(text.as_bytes()),
+        "63c407f3fa84035ccfe214a0d1479fedc4f7daef1d0ac2f505058f61cc227bb6"
+    );
 }
