@@ -130,6 +130,7 @@ pub fn codex_turn(cfg: &Effective, a: CodexArgs, run_dir: &Path) -> Result<TurnR
         output_schema: a.schema_path.clone(),
         resume_thread: a.resume.clone(),
         extra_args: a.extra_args.clone(),
+        images: Vec::new(),
     };
     for w in l.preflight() {
         eprintln!("WARNING: {w}");

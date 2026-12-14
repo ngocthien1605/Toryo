@@ -26,7 +26,8 @@ edge case → test tables, and the owner's manual checks.
 | A4 `task create --json`, problems document | `925ca9e` | `m19_contract::m19_ac03_task_create_json_prints_the_created_task`, `m19_ac03_a_failed_create_json_prints_problems_and_leaves_nothing`, `m19_ac04_check_and_create_refuse_with_the_same_class` | B1 |
 | B1 `--attach` validation (`engine::attachments::check`) | `6e78f98` | `m19_attachments::m19_ac05_*` (2), `m19_ec01_*`, `m19_ec02_*`, `m19_ec04_*`, `m19_ec05_*`; `attachments::tests` (2) | B2 |
 | B2 copy, manifest `attachments.json` (registered), `task show --json` | `4bc503d` | `m19_attachments::m19_ac06_*`, `m19_ec03_*` (copy), `m19_ec06_*`, `m19_ec21_*` (attachments), `m19_ec22_*` | B3 |
-| B3 `TurnInput.attachments`, `agents::attach` delivery, the fake records it | see `git log --grep M19-B3` | `m19_attachments::m19_b3_the_fake_adapter_records_attachments_and_their_delivery`; `agents::attach::tests` (3) | B4 |
+| B3 `TurnInput.attachments`, `agents::attach` delivery, the fake records it | `b55469b` | `m19_attachments::m19_b3_the_fake_adapter_records_attachments_and_their_delivery`; `agents::attach::tests` (3) | B4 |
+| B4 Codex launch: `--image=<path>` before `-` on a fresh exec | see `git log --grep M19-B4` | `agents::codex::tests::images_come_before_stdin_on_a_fresh_exec_and_never_on_resume`, `agents::attach::tests` | B5 |
 
 ## Decided without the owner
 

@@ -20,6 +20,9 @@ pub struct CodexLaunch {
     pub output_schema: Option<PathBuf>,
     pub resume_thread: Option<String>,
     pub extra_args: Vec<String>,
+    /// M19-B4 (D-2): the turn's `--image=<absolute path>` options
+    /// ([`super::attach::codex_images`]) — empty on `exec resume`.
+    pub images: Vec<String>,
 }
 
 /// TOML basic string (JSON escaping is a valid subset for the values we pass).
@@ -93,6 +96,11 @@ impl CodexLaunch {
             a.extend(["--output-schema".into(), s.display().to_string()]);
         }
         a.extend(self.extra_args.iter().cloned());
+        // M19-B4: `--image=<path>` with the equals sign — the option takes a list and would
+        // swallow a following `-`; never on `exec resume` (the session holds them already)
+        if self.resume_thread.is_none() {
+            a.extend(self.images.iter().cloned());
+        }
         if let Some(t) = &self.resume_thread {
             a.push("resume".into());
             a.push(t.clone());
@@ -421,6 +429,7 @@ mod tests {
             },
             output_schema: Some("implementation.schema.json".into()),
             resume_thread: None,
+            images: Vec::new(),
             extra_args: vec![],
         }
     }
@@ -506,6 +515,42 @@ mod tests {
             "R19: never the non-global --sandbox flag"
         );
         assert_eq!(a.last().unwrap(), "-");
+    }
+
+    /// M19-B4 (AC-8, edge cases 3, 7): one `--image=<path>` element per attachment, before `-`;
+    /// a Windows path with spaces, Japanese and `%` stays one element; none on `exec resume`.
+    #[test]
+    fn images_come_before_stdin_on_a_fresh_exec_and_never_on_resume() {
+        let att = vec![
+            std::path::PathBuf::from(
+                r"C:\Users\Thi Nguyen\データ 100%\runs\T-1\attachments\att-1.png",
+            ),
+            std::path::PathBuf::from(
+                r"C:\Users\Thi Nguyen\データ 100%\runs\T-1\attachments\att-2.jpg",
+            ),
+        ];
+        let mut l = launch();
+        l.images = super::super::attach::codex_images(&att, false).unwrap();
+        let a = l.argv();
+        let n = a.len();
+        assert_eq!(a[n - 1], "-");
+        assert_eq!(
+            a[n - 3],
+            r"--image=C:\Users\Thi Nguyen\データ 100%\runs\T-1\attachments\att-1.png"
+        );
+        assert_eq!(
+            a[n - 2],
+            r"--image=C:\Users\Thi Nguyen\データ 100%\runs\T-1\attachments\att-2.jpg"
+        );
+        assert!(!a.iter().any(|x| x == "-i" || x == "--image"), "{a:?}");
+        // edge case 7: a correction turn resumes the thread — no image option at all
+        l.resume_thread = Some("th_1".into());
+        let r = l.argv();
+        assert!(!r.iter().any(|x| x.starts_with("--image")), "{r:?}");
+        assert_eq!(
+            &r[r.len() - 3..],
+            &["resume".to_string(), "th_1".into(), "-".into()]
+        );
     }
 
     #[test]
