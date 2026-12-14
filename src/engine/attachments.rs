@@ -192,6 +192,77 @@ pub fn comma_problem(run_store: &Path) -> Option<String> {
     })
 }
 
+impl Manifest {
+    pub fn is_empty(&self) -> bool {
+        self.attachments.is_empty()
+    }
+}
+
+/// M19-B2 (AC-6, edge case 22): copy the `--attach` files into `<run store>/attachments/` as
+/// `att-<n>.<ext>`, in order. Each source is read and checked **again** (the earlier `task check`
+/// is not trusted: the bytes may have changed since), and the copy is hashed as written and read
+/// back. `step` runs before each copy (a Ctrl+C ends the creation there, N-22). The caller's X28
+/// rollback removes the run store, and with it every copy, on any error.
+pub fn copy_into(
+    run_store: &Path,
+    sources: &[PathBuf],
+    step: &dyn Fn() -> Result<()>,
+) -> Result<Manifest> {
+    let mut m = Manifest::default();
+    if sources.is_empty() {
+        return Ok(m);
+    }
+    if sources.len() > MAX_ATTACHMENTS {
+        bail!(
+            "{} attachments — a task takes at most {MAX_ATTACHMENTS}",
+            sources.len()
+        );
+    }
+    let dir = dir_of(run_store);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    for (n, src) in sources.iter().enumerate() {
+        let index = n as u32 + 1;
+        step()?;
+        // test hook (STATUS O-39): a failure while copying attachment n (edge case 6)
+        if std::env::var("TORYO_TEST_FAIL_AT")
+            .is_ok_and(|v| v == format!("create:attachment:{index}"))
+        {
+            bail!("TORYO_TEST_FAIL_AT=create:attachment:{index}: cannot copy attachment {index}");
+        }
+        let (media, bytes) = read_source(src)?;
+        let e = entry(index, media, &bytes);
+        let dst = dir.join(&e.file);
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&dst)
+                .with_context(|| format!("creating {}", dst.display()))?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        let back = std::fs::read(&dst).with_context(|| format!("reading {}", dst.display()))?;
+        if crate::engine::task::sha256_hex(&back) != e.sha256 {
+            bail!("{}: the copy does not read back as written", dst.display());
+        }
+        m.attachments.push(e);
+    }
+    Ok(m)
+}
+
+/// The frozen manifest of a task: its registered `attachments` version, hash-checked; an empty
+/// one when the task has none (a task created before M19, or without `--attach`).
+pub fn manifest_of(
+    store: &crate::engine::store::Store,
+    t: &crate::engine::store::TaskRow,
+) -> Result<Manifest> {
+    match crate::engine::artifacts::read_head(store, t, LOGICAL)? {
+        Some((_, bytes)) => serde_json::from_slice(&bytes).context("parsing attachments.json"),
+        None => Ok(Manifest::default()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

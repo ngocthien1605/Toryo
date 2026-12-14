@@ -376,7 +376,12 @@ pub fn problem_of(e: &anyhow::Error) -> Problem {
 }
 
 /// The document of a created task (contract §1.3).
-pub fn created_json(c: &Checked, t: &store::TaskRow, base_ref: &str) -> Value {
+pub fn created_json(
+    c: &Checked,
+    t: &store::TaskRow,
+    base_ref: &str,
+    attachments: &super::attachments::Manifest,
+) -> Value {
     json!({
         "contract": crate::contract::CONTRACT,
         "id": t.id,
@@ -388,7 +393,7 @@ pub fn created_json(c: &Checked, t: &store::TaskRow, base_ref: &str) -> Value {
         "worktree": t.worktree,
         "run_store": t.run_store,
         "events_file": super::flight::events_path(t),
-        "attachments": [],
+        "attachments": attachments.attachments,
         "seats": c.seats_json(),
         "plan_gate": "human",
     })

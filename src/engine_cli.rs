@@ -641,9 +641,11 @@ fn task_create(
             },
         )
         .map_err(config_problem)?;
-        Ok((checked, t, base_ref))
+        // AC-6: what was copied and registered (never what `check` saw, edge case 22)
+        let m = toryo::engine::attachments::manifest_of(&st, &t).map_err(config_problem)?;
+        Ok((checked, t, base_ref, m))
     })();
-    let (checked, t, base_ref) = match made {
+    let (checked, t, base_ref, manifest) = match made {
         Ok(m) => m,
         Err(problems) if json => {
             for p in &problems {
@@ -658,7 +660,9 @@ fn task_create(
         }
     };
     if json {
-        print_json(&task_check::created_json(&checked, &t, &base_ref))?;
+        print_json(&task_check::created_json(
+            &checked, &t, &base_ref, &manifest,
+        ))?;
     } else {
         toryo::outln!("{}", t.id);
     }
@@ -1301,6 +1305,9 @@ fn show(id: &str, json: bool) -> Result<i32> {
         let task = views::task_json(&t, &facts(&st, &t)?);
         let events = toryo::engine::flight::events_path(&t);
         let mut doc = views::show_json(task, &t, &atts, &usage, &ap, &events);
+        // M19-B2 (AC-6, contract §1.5): the frozen attachments (`[]` without any, edge case 21)
+        doc["attachments"] =
+            serde_json::to_value(toryo::engine::attachments::manifest_of(&st, &t)?.attachments)?;
         // M11-E3: the environments this task deployed to (only then)
         let envs = environments(&st, Some(id))?;
         if !envs.is_empty() {

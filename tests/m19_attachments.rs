@@ -8,6 +8,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+use common::m17::run_out;
 use common::*;
 use serde_json::{json, Value};
 
@@ -223,4 +224,151 @@ fn m19_ec04_a_comma_in_the_run_store_path_is_refused() {
         &[("TORYO_DATA_DIR", d.as_str())],
     );
     assert_eq!(code, 0, "{err}");
+}
+
+// ── B2: copy, manifest and freeze (AC-6) ────────────────────────────────────────────────────
+
+/// Every file under `dir` (recursively) whose bytes contain `needle`.
+fn files_containing(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if std::fs::read(&p)
+                .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+                .unwrap_or(false)
+            {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// AC-6: the attachments are copied to `<run store>/attachments/att-<n>.<ext>` in command-line
+/// order, listed in a registered `attachments.json`, shown by `task show --json` and `task create
+/// --json`; no original file name is stored in the database, the run store or an event.
+#[test]
+fn m19_ac06_attachments_are_copied_listed_registered_and_nameless() {
+    let env = setup("codex-openai");
+    let a = image(&env, "Original-Name-Q7.png", &png("first"));
+    let b = image(&env, "Second-Name-Q8.png", &jpeg("second"));
+    let (code, v, err) = task_json(&env, "create", "CP-1", &[&a, &b]);
+    assert_eq!(code, 0, "{err}");
+    let t = task(&env, "CP-1");
+    let dir = t.run_store.join("attachments");
+    assert_eq!(std::fs::read(dir.join("att-1.png")).unwrap(), png("first"));
+    assert_eq!(
+        std::fs::read(dir.join("att-2.jpg")).unwrap(),
+        jpeg("second")
+    );
+    let want = json!([
+        {"index": 1, "file": "att-1.png", "media_type": "image/png", "bytes": 13,
+         "sha256": toryo::engine::task::sha256_hex(&png("first"))},
+        {"index": 2, "file": "att-2.jpg", "media_type": "image/jpeg", "bytes": 10,
+         "sha256": toryo::engine::task::sha256_hex(&jpeg("second"))},
+    ]);
+    assert_eq!(v["attachments"], want);
+    // registered: the head of `attachments` hashes right
+    let st = db(&env);
+    let (_, bytes) = toryo::engine::artifacts::read_head(&st, &t, "attachments")
+        .unwrap()
+        .expect("registered attachments.json");
+    let m: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(m["attachments"], want);
+    let (code, out, err) = run_out(&env, &["task", "show", "CP-1", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let shown: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(shown["attachments"], want);
+    // run the task once, so that events exist too
+    let s = script(&env, "p.json", json!({"planner": [turn(vec![plan()])]}));
+    let (code, err) = toryo(&env, &["run", "CP-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    for name in ["Original-Name-Q7", "Second-Name-Q8"] {
+        let found = files_containing(&env.data, name);
+        assert!(found.is_empty(), "`{name}` stored in {found:?}");
+    }
+}
+
+/// Edge case 6: a failure while copying the third attachment removes everything (X28), and the
+/// same command then works.
+#[test]
+fn m19_ec06_a_failure_copying_the_third_attachment_leaves_nothing() {
+    let env = setup("codex-openai");
+    let imgs: Vec<PathBuf> = (1..=3)
+        .map(|n| image(&env, &format!("i{n}.png"), &png(&n.to_string())))
+        .collect();
+    let refs: Vec<&Path> = imgs.iter().map(PathBuf::as_path).collect();
+    let (code, v, err) = task_json_env(
+        &env,
+        "create",
+        "FA-1",
+        &refs,
+        &[("TORYO_TEST_FAIL_AT", "create:attachment:3")],
+    );
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(v["ok"], false);
+    assert!(!env.data.join("runs").join("FA-1").exists(), "{err}");
+    assert!(!wt(&env, "FA-1").exists());
+    let i = "FA-1".to_string();
+    assert!(!db(&env)
+        .call(move |tx| Ok(toryo::engine::store::get_task(tx, &i).is_ok()))
+        .unwrap());
+    let (code, v, err) = task_json(&env, "create", "FA-1", &refs);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(v["attachments"].as_array().unwrap().len(), 3);
+}
+
+/// Edge case 22: bytes that change between `check` and `create` — `create` hashes what it copied.
+#[test]
+fn m19_ec22_create_hashes_what_it_copied_not_what_check_saw() {
+    let env = setup("codex-openai");
+    let a = image(&env, "moving.png", &png("before"));
+    let (code, v, err) = task_json(&env, "check", "MV-1", &[&a]);
+    assert_eq!(code, 0, "{err}");
+    let seen = v["attachments"][0]["sha256"].clone();
+    std::fs::write(&a, jpeg("after")).unwrap();
+    let (code, v, err) = task_json(&env, "create", "MV-1", &[&a]);
+    assert_eq!(code, 0, "{err}");
+    assert_ne!(v["attachments"][0]["sha256"], seen);
+    assert_eq!(
+        v["attachments"][0]["sha256"],
+        toryo::engine::task::sha256_hex(&jpeg("after"))
+    );
+    assert_eq!(v["attachments"][0]["file"], "att-1.jpg");
+    let t = task(&env, "MV-1");
+    assert_eq!(
+        std::fs::read(t.run_store.join("attachments").join("att-1.jpg")).unwrap(),
+        jpeg("after")
+    );
+}
+
+/// Edge case 3 (the copy): a path with spaces, Japanese characters and `%` is copied correctly.
+#[test]
+fn m19_ec03_a_path_with_spaces_japanese_and_percent_is_copied() {
+    let env = setup("codex-openai");
+    let a = image(&env, "スクショ 100% done/画面 1.png", &png("jp"));
+    let (code, v, err) = task_json(&env, "create", "JP-1", &[&a]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(v["attachments"][0]["file"], "att-1.png");
+    let t = task(&env, "JP-1");
+    assert_eq!(
+        std::fs::read(t.run_store.join("attachments").join("att-1.png")).unwrap(),
+        png("jp")
+    );
+}
+
+/// Edge case 21 (attachments): a task created without `--attach` shows `attachments: []`.
+#[test]
+fn m19_ec21_a_task_without_attachments_shows_an_empty_list() {
+    let env = setup("codex-openai");
+    create(&env, "NO-1");
+    let (code, out, err) = run_out(&env, &["task", "show", "NO-1", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["attachments"], json!([]));
+    assert!(!task(&env, "NO-1").run_store.join("attachments").exists());
 }

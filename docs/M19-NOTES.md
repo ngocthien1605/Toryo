@@ -24,7 +24,8 @@ edge case → test tables, and the owner's manual checks.
 | A2 `"contract": 1` in status, task list, task show, doctor (object), dashboard, usage, config show | `2a8f33d` | `m19_contract::m19_ac02_every_json_document_carries_contract_1`; changed: `m10_views::status_and_show_print_one_json_document` (empty document), `m11_trust::the_machine_verify_root_wins_and_doctor_shows_its_origin` (`checks`) | A3 |
 | A3 shared validation `engine::task_check::check`, `task check` | `3565676` | `m19_contract::m19_ac04_task_check_passes_and_creates_nothing`, `m19_ec16_task_check_refusals_have_their_class`, `m19_ac04_a_broken_configuration_is_class_config` | A4 |
 | A4 `task create --json`, problems document | `925ca9e` | `m19_contract::m19_ac03_task_create_json_prints_the_created_task`, `m19_ac03_a_failed_create_json_prints_problems_and_leaves_nothing`, `m19_ac04_check_and_create_refuse_with_the_same_class` | B1 |
-| B1 `--attach` validation (`engine::attachments::check`) | see `git log --grep M19-B1` | `m19_attachments::m19_ac05_*` (2), `m19_ec01_*`, `m19_ec02_*`, `m19_ec04_*`, `m19_ec05_*`; `attachments::tests` (2) | B2 |
+| B1 `--attach` validation (`engine::attachments::check`) | `6e78f98` | `m19_attachments::m19_ac05_*` (2), `m19_ec01_*`, `m19_ec02_*`, `m19_ec04_*`, `m19_ec05_*`; `attachments::tests` (2) | B2 |
+| B2 copy, manifest `attachments.json` (registered), `task show --json` | see `git log --grep M19-B2` | `m19_attachments::m19_ac06_*`, `m19_ec03_*` (copy), `m19_ec06_*`, `m19_ec21_*` (attachments), `m19_ec22_*` | B3 |
 
 ## Decided without the owner
 

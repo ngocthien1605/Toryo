@@ -463,11 +463,6 @@ pub fn create(
         c.reviewer.clone(),
     );
     let machine = new_machine(cfg, a.max_fix_cycles)?;
-    if !c.attach.is_empty() {
-        bail!(
-            "--attach: `task create` does not take attachments yet (M19-B2) — nothing was created"
-        );
-    }
 
     let g = task_git(cfg, &repo)?;
     // R36/R45 admission: the verify boundary must be available before anything is created
@@ -582,6 +577,8 @@ pub fn create(
     let frozen = cfg.frozen_json()?;
     std::fs::write(art.join("config.json"), &frozen)?;
     not_interrupted()?;
+    // M19-B2 (AC-6): the attachments, copied and hashed now (edge case 22: read again here)
+    let manifest = super::attachments::copy_into(&rs, &c.attach, &not_interrupted)?;
 
     std::fs::create_dir_all(&wt_root)
         .with_context(|| format!("creating project.worktrees_root {}", wt_root.display()))?;
@@ -667,6 +664,19 @@ pub fn create(
         frozen.as_bytes(),
         Some("config.json"),
     )?;
+    // M19-B2 (AC-6): the manifest is registered like TASK.md — the frozen list of attachments
+    if !manifest.is_empty() {
+        super::artifacts::put(
+            store,
+            &t,
+            None,
+            super::attachments::LOGICAL,
+            "json",
+            super::attachments::LOGICAL,
+            &serde_json::to_vec_pretty(&manifest)?,
+            Some("attachments.json"),
+        )?;
+    }
     // R35: protected baseline v1 — after the info/exclude line (R46), before any agent runs
     let (_, protect, _) = super::runner::task_policy(&t, cfg)?;
     super::protect::take_baseline(store, &t, &g, &protect, "v1 (task created)")?;
