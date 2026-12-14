@@ -413,3 +413,98 @@ fn m19_show_and_status_after_cleanup_still_work() {
     let st = status_out(&env, "PG-K");
     assert!(st.contains("PG-K") && st.contains("Cancelled"), "{st}");
 }
+
+/// Z3 review: a plan changed on disk while an automatic plan gate was left open (a crash before
+/// the approval) is never approved: `resume`'s recovery escalates `artifact_tampered` before the
+/// run loop reaches the automatic approval, and no `gate_auto_approved` is written.
+#[test]
+fn m19_a_failed_automatic_approval_escalates_and_approves_nothing() {
+    let env = setup("codex-openai");
+    create_auto(&env, "PG-T");
+    let s = happy(&env, "t.json");
+    let (code, err) = toryo(
+        &env,
+        &["run", "PG-T", "--fake-agents", &s],
+        &[("TORYO_TEST_CRASH_AT", "plan_gate:before_auto_approve")],
+    );
+    assert_eq!(code, 86, "{err}");
+    // every stored version of the plan artifact is changed on disk
+    assert!(
+        tamper(&task(&env, "PG-T").run_store, "plan") > 0,
+        "no stored plan found"
+    );
+    let (code, err) = toryo(&env, &["resume", "PG-T", "--fake-agents", &s], &[]);
+    assert_eq!(code, 1, "{err}");
+    let t = task(&env, "PG-T");
+    assert_eq!(t.state, St::Escalated, "{err}");
+    let reason = t.machine.reason().unwrap_or("").to_string();
+    assert!(
+        reason.starts_with("artifact_tampered") || reason.starts_with("subject_changed"),
+        "{reason}"
+    );
+    assert!(auto_events(&env, "PG-T").is_empty());
+    assert!(approvals(&env, "PG-T").iter().all(|a| a.2 != "approved"));
+}
+
+/// Appends a byte to every stored version of the artifact `logical` of a run store (and to its
+/// view `<logical>.json`); the number of files changed.
+fn tamper(run_store: &std::path::Path, logical: &str) -> usize {
+    let mut stack = vec![run_store.to_path_buf()];
+    let mut changed = 0;
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            let parent = |q: &std::path::Path| q.file_name().map(|n| n.to_os_string());
+            if p.is_dir() {
+                stack.push(p);
+            } else if (p.parent().and_then(parent) == Some(logical.into())
+                && p.parent().and_then(|q| q.parent()).and_then(parent) == Some("artifacts".into()))
+                || p.file_name() == Some(format!("{logical}.json").as_ref())
+            {
+                let mut b = std::fs::read(&p).unwrap();
+                b.extend_from_slice(b" ");
+                std::fs::write(&p, b).unwrap();
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+/// Z3 review: one task whose frozen configuration no longer matches its SHA-256 does not stop
+/// `status` for every task, nor `task show` for itself: its plan gate is unknown (`null`, and an
+/// inert line in `status`), the other tasks are listed as before (XN).
+#[test]
+fn m19_a_tampered_frozen_configuration_does_not_stop_status_or_show() {
+    let env = setup("codex-openai");
+    create(&env, "PG-1");
+    create_auto(&env, "PG-2");
+    assert!(tamper(&task(&env, "PG-2").run_store, "config") > 0);
+    let (code, out, err) = run_out(&env, &["status"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("PG-1") && out.contains("PG-2"), "{out}");
+    assert!(out.contains("plan gate: unknown"), "{out}");
+    let (code, out, err) = run_out(&env, &["task", "show", "PG-2", "--json"]);
+    assert_eq!(code, 0, "{err}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["plan_gate"], Value::Null, "{doc}");
+    assert_eq!(doc["id"], "PG-2", "{doc}");
+}
+
+/// Z3 review: the human summary of `task check` names the plan gate it would freeze.
+#[test]
+fn m19_task_check_text_names_the_plan_gate() {
+    let env = setup("codex-openai");
+    for (flags, want) in [
+        (vec!["--plan-gate", "auto"], "plan gate auto"),
+        (vec![], "plan gate human"),
+    ] {
+        let mut args = vec![
+            "--color", "never", "task", "check", "--file", "TASK.md", "--id", "PG-X",
+        ];
+        args.extend_from_slice(&flags);
+        let (code, _, err) = run_out(&env, &args);
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains(want), "{want}: {err}");
+    }
+}

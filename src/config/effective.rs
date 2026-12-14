@@ -92,6 +92,30 @@ impl Effective {
     /// repeats, [`crate::engine::task::roles`]). A seat the file does not configure (the
     /// reviewer) is added. Idempotent: a frozen configuration has them applied already.
     pub fn apply_seats(&mut self) {
+        // Z3 (XO): an override is that seat's only — a reviewer or an implementer fallback the
+        // file leaves to default to the planner keeps the configured planner's profile
+        let planner = self.repo.roles.get("planner").map(|r| r.profile.clone());
+        if let (Some(old), Some(new)) = (&planner, self.seats.get("planner")) {
+            if old != new {
+                if !self.repo.roles.contains_key("reviewer") && !self.seats.contains_key("reviewer")
+                {
+                    self.repo.roles.insert(
+                        "reviewer".into(),
+                        Role {
+                            profile: old.clone(),
+                            model: None,
+                            fallback: None,
+                            candidates: None,
+                        },
+                    );
+                }
+                if let Some(imp) = self.repo.roles.get_mut("implementer") {
+                    if imp.fallback.is_none() {
+                        imp.fallback = Some(vec![old.clone()]);
+                    }
+                }
+            }
+        }
         for (role, profile) in &self.seats {
             match self.repo.roles.get_mut(role) {
                 Some(r) if &r.profile == profile => {}

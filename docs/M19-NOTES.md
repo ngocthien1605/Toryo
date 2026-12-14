@@ -37,7 +37,8 @@ edge case → test tables, and the owner's manual checks.
 | C2–C5 auto approval through `approve_now`'s code (`approve_as`, approver `auto (plan_gate)`, `--expect` = the occurrence's digest), `gate_auto_approved`; final gate human; `resume` approves an open plan gate; `--yes` unchanged; `status` line | `81abac0` | `m19_plan_gate::m19_ac13_ac14_auto_approves_the_plan_and_waits_at_the_final_gate`, `m19_ac15_resume_approves_a_plan_gate_a_crash_left_open`, `m19_ac16_yes_and_a_task_without_the_flag_behave_as_before`, `m19_ec17_*`, `m19_ec18_*`, `m19_ec19_*`, `m19_show_and_status_after_cleanup_still_work` (1028 passed) | D1 |
 | D1–D4 `--seat role=profile` (class `seat`), frozen in `Effective.seats` and applied to `repo.roles`; `seats` in check, create, show; kept by `--reload`; fallback chain without the override; refused with `candidates`; `reviewer-differs-from-builder` on the overridden seats; R51 through the task's profiles | `8f3bcd5` | `m19_seats::m19_ac17_a_seat_override_is_frozen_and_shown`, `m19_ac17_bad_seats_are_class_seat`, `m19_ac18_an_implementer_override_keeps_the_fallback_chain_without_it`, `m19_ac18_an_implementer_override_with_candidates_is_refused`, `m19_ec15_reviewer_differs_from_builder_judges_the_overridden_seats`, `m19_ec14_reload_keeps_the_seat_override`, `m19_ac20_the_r51_evidence_check_covers_an_overridden_profile` (1035 passed) | Z1 |
 | Z1 contract conformance, one test per section; AC-4 parity over every class; AC-21 hash of the contract file | `7c43f21` | `m19_contract::m19_contract_s1_2_the_check_document`, `m19_contract_s1_3_the_created_task_document`, `m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates`, `m19_contract_s0_4_task_active_exits_3`, `m19_ac21_the_contract_file_is_the_owners_copy` (1040 passed) | Z2 |
-| Z2 documentation: README (commands, M19 section, contract link), HUONG-DAN §5.12 (Vietnamese), DECISIONS X64–X83, STATUS (N-26, N-27 in the open list), this file's AC → test, edge case → test and manual-check sections; edge case 7's test named `m19_ec07_*` | see `git log --grep M19-Z2` | names in the tables checked by grep (1040 passed) | Z3 |
+| Z2 documentation: README (commands, M19 section, contract link), HUONG-DAN §5.12 (Vietnamese), DECISIONS X64–X83, STATUS (N-26, N-27 in the open list), this file's AC → test, edge case → test and manual-check sections; edge case 7's test named `m19_ec07_*` | `ab2f5a0` | names in the tables checked by grep (1040 passed) | Z3 |
+| Z3 `/code-review` (high, full diff against main) and `/security-review`: 9 review findings checked — fixed with a test: `status`/`show` survive one tampered task (XN), `--seat planner` moves only the planner (XO), reload judges the overridden seats (XP), the check text names the plan gate, `create` returns the manifest it wrote, attachments read through a no-follow handle (XQ), the automatic approval's self-compared `--expect` dropped; not reproduced: a failed automatic approval left waiting (recovery escalates first — regression test kept); security review: no findings | see `git log --grep M19-Z3` | `m19_plan_gate::m19_a_tampered_frozen_configuration_does_not_stop_status_or_show`, `m19_a_failed_automatic_approval_escalates_and_approves_nothing`, `m19_task_check_text_names_the_plan_gate`, `m19_seats::m19_a_planner_override_leaves_the_defaulted_reviewer_and_fallback`, `m19_a_reload_judges_the_overridden_seats_like_create`, `attachments::tests::m19_an_attachment_is_opened_without_following_a_link` (1046 passed) | Z4 |
 
 ## Decided without the owner
 
@@ -89,6 +90,22 @@ edge case → test tables, and the owner's manual checks.
   run-time check of M11-C3 (the profile that actually built) is unchanged.
 - **XM (reload with `candidates`):** a reload whose files now give the implementer best-of-N `candidates`
   while the task has `--seat implementer` is refused, nothing changed (the same rule as at create).
+- **XN (an unreadable frozen configuration or manifest, review Z3):** `status` prints `plan gate: unknown —
+  <reason>` for that task and goes on with the others; `task show --json` gives `plan_gate: null` and
+  `attachments: null` (unknown) instead of failing — before M19 neither read them, and the escalated task is
+  the one the owner most needs to see. The run itself still fails closed (`artifact_tampered`).
+- **XO (`--seat planner=X` is the planner's only, review Z3):** a reviewer the files do not configure and an
+  implementer without `fallback` both default to the planner's profile; with a planner override they keep the
+  **configured** planner's profile (written into the frozen roles), so one override never moves another seat.
+- **XP (reload and `reviewer-differs-from-builder`, review Z3):** `task config --reload` of a task with
+  `--seat` judges the overridden seats over the new files exactly as create: `error` refuses the reload
+  (nothing changed), `warn` prints a `WARNING:` line.
+- **XQ (attachment read, review Z3):** an `--attach` file is read through one handle opened without following
+  a link (`O_NOFOLLOW | O_NONBLOCK` on Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and that handle's
+  metadata is judged again, so a file swapped for a link between the look and the read is refused.
+  `task create` returns the manifest it wrote, so `task create --json` cannot report a failure for a task it
+  made. The automatic approval passes no `--expect` (it compared a digest with itself); the subject check
+  (R32) is its guard, and the occurrence's digest is in `gate_auto_approved`.
 
 ## Contract proposals
 
@@ -127,7 +144,7 @@ Integration tests are in `tests/m19_contract.rs`, `tests/m19_attachments.rs`, `t
 | AC-19 | `m19_seats::m19_ec15_reviewer_differs_from_builder_judges_the_overridden_seats` (`error`, `warn`, `off`) |
 | AC-20 | `m19_seats::m19_ac20_the_r51_evidence_check_covers_an_overridden_profile` |
 | AC-21 | `m19_contract::m19_ac21_the_contract_file_is_the_owners_copy`, `m19_contract_s1_2_*`, `m19_contract_s1_3_*`, `m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates`, `m19_contract_s0_4_task_active_exits_3` |
-| AC-22 | this file, `README.md`, `docs/HUONG-DAN.md` §5.12, `docs/DECISIONS.md` X64–X83, `docs/STATUS.md` |
+| AC-22 | this file, `README.md`, `docs/HUONG-DAN.md` §5.12, `docs/DECISIONS.md` X64–X86, `docs/STATUS.md` |
 | AC-23 | the four checks and CI on pull request #18 (see the Progress table) |
 
 ## Edge case → test

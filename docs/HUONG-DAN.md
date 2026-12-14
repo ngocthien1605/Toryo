@@ -1303,6 +1303,10 @@ toryo task create --file TASK.md --seat implementer=codex-work --seat reviewer=c
   của nó.
 - Implementer override thay profile chính, **giữ chuỗi fallback** đã cấu hình (bỏ chính profile đó nếu trùng). Đi cùng
   best-of-N `candidates` thì bị từ chối.
+- Override `planner` **chỉ đổi planner**: reviewer không cấu hình và fallback không khai báo (vốn mặc định theo planner)
+  vẫn giữ profile planner đã cấu hình.
+- `task config --reload` xét lại `reviewer-differs-from-builder` trên các ghế đã override y như lúc create (`error` →
+  từ chối reload, không đổi gì).
 - `reviewer-differs-from-builder` xét các ghế **sau khi override** (chỉ khi có `--seat`): `error` → từ chối ở check và
   create; `warn` → mục `warnings` của `task check --json` và dòng `WARNING:` của `task create`.
 - Evidence R51 (`doctor --canaries`) áp dụng cho profile override y như profile cấu hình.

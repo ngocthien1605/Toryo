@@ -92,6 +92,32 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// `ELOOP`: what opening a symbolic link with `O_NOFOLLOW` fails with (Unix only).
+#[cfg(unix)]
+const ELOOP: i32 = libc::ELOOP;
+#[cfg(not(unix))]
+const ELOOP: i32 = -1;
+
+/// Open `path` for reading without following a final symbolic link: `O_NOFOLLOW` (and
+/// `O_NONBLOCK`, so a pipe never blocks the open) on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` on
+/// Windows, so the handle is the reparse point itself and [`is_link`] sees it.
+fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        o.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    o.open(path)
+}
+
 /// Read one `--attach` path and check it (AC-5): it exists, is a plain file (not a folder, a link
 /// or another reparse point), is not empty, is at most [`MAX_BYTES`], and is a PNG or a JPEG by its
 /// bytes. Returns its kind and bytes. Every refusal names the path as given.
@@ -117,7 +143,27 @@ pub fn read_source(path: &Path) -> Result<(Media, Vec<u8>)> {
             m.len()
         );
     }
-    let bytes = std::fs::read(path).with_context(|| format!("--attach {shown}: cannot read it"))?;
+    // Z3: the bytes come from one handle opened without following a link, and that handle is
+    // judged again — a file swapped for a link (or a pipe) after the look above is refused
+    let mut f = open_no_follow(path).map_err(|e| {
+        if e.raw_os_error() == Some(ELOOP) {
+            anyhow::anyhow!("--attach {shown}: a symbolic link, junction or other reparse point is refused — attach the image file itself")
+        } else {
+            anyhow::Error::new(e).context(format!("--attach {shown}: cannot read it"))
+        }
+    })?;
+    let fm = f
+        .metadata()
+        .with_context(|| format!("--attach {shown}: cannot read it"))?;
+    if is_link(&fm) {
+        bail!("--attach {shown}: a symbolic link, junction or other reparse point is refused — attach the image file itself");
+    }
+    if !fm.is_file() {
+        bail!("--attach {shown}: not a regular file");
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut f, MAX_BYTES + 1), &mut bytes)
+        .with_context(|| format!("--attach {shown}: cannot read it"))?;
     // the size again, on what was read (the file can change between the two looks)
     if bytes.is_empty() || bytes.len() as u64 > MAX_BYTES {
         bail!(
@@ -341,6 +387,21 @@ pub fn manifest_of(
 
 #[cfg(test)]
 mod tests {
+    /// Z3: the attachment is read through a handle that never follows a link (a file swapped for
+    /// a link between the look and the read is refused, edge case 5).
+    #[cfg(unix)]
+    #[test]
+    fn m19_an_attachment_is_opened_without_following_a_link() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("a.png");
+        std::fs::write(&real, b"\x89PNG\r\n\x1a\nrest").unwrap();
+        let link = d.path().join("l.png");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(super::open_no_follow(&real).is_ok());
+        let e = super::open_no_follow(&link).unwrap_err();
+        assert_eq!(e.raw_os_error(), Some(super::ELOOP));
+    }
+
     use super::*;
 
     fn png() -> Vec<u8> {

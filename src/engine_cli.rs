@@ -672,7 +672,9 @@ fn task_create(
         // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
         // takes back what was made (the second one ends the process, as in X29)
         lock::catch_interrupt();
-        let (t, base_ref) = task::create(
+        // AC-6: what was copied and registered (never what `check` saw, edge case 22) — the
+        // manifest `create` itself wrote, so nothing can fail once the task exists (Z3)
+        let (t, base_ref, m) = task::create(
             &checked,
             &st,
             CreateArgs {
@@ -681,8 +683,6 @@ fn task_create(
             },
         )
         .map_err(config_problem)?;
-        // AC-6: what was copied and registered (never what `check` saw, edge case 22)
-        let m = toryo::engine::attachments::manifest_of(&st, &t).map_err(config_problem)?;
         Ok((checked, t, base_ref, m))
     })();
     let (checked, t, base_ref, manifest) = match made {
@@ -734,14 +734,15 @@ fn task_check(cli: &Cli, req: &task_check::Request, json: bool) -> Result<i32> {
                 toryo::errln!("note: {w}");
             }
             toryo::errln!(
-                "check passed: {} — {} · {} acceptance criteria {:?}\n  planner {} · implementer {} · reviewer {} · plan gate human",
+                "check passed: {} — {} · {} acceptance criteria {:?}\n  planner {} · implementer {} · reviewer {} · plan gate {}",
                 c.id,
                 c.title,
                 c.acceptance_ids.len(),
                 c.acceptance_ids,
                 c.planner,
                 c.implementers.join(" → (fallback) "),
-                c.reviewer
+                c.reviewer,
+                c.cfg.plan_gate.as_str()
             );
             if json {
                 print_json(&c.check_json())?;
@@ -807,6 +808,13 @@ fn task_config(cli: &Cli, id: &str, reload: bool, expect: Option<&str>) -> Resul
         bail!("{id}: the task's --seat implementer override cannot go with best-of-N `candidates`, which the configuration now has; nothing was changed. Remove `candidates` and reload again");
     }
     new.apply_seats();
+    // Z3 (XP): `reviewer-differs-from-builder` judges the overridden seats over the new files,
+    // as at create: `error` refuses the reload, nothing changed
+    match task_check::seat_kinds(&new) {
+        Ok(Some(w)) => toryo::errln!("WARNING: {w}"),
+        Ok(None) => {}
+        Err(e) => bail!("{id}: {e:#}; nothing was changed"),
+    }
     new.build_entries = task::build_entries(
         &new,
         &toryo::git::default_gitcmd()?,
@@ -1313,8 +1321,17 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
                 toryo::engine::redgreen::summary_words(rg)
             );
         }
-        // M19-C2 (AC-13): a `plan_gate: auto` task says so, and which plan Toryo approved
-        if frozen_plan_gate(&t)? == toryo::config::PlanGate::Auto {
+        // M19-C2 (AC-13): a `plan_gate: auto` task says so, and which plan Toryo approved; a
+        // frozen configuration that cannot be read (tampered) is said, never the end of the
+        // listing (Z3, XN)
+        let gate = match frozen_plan_gate(&t) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                toryo::outln!("               plan gate: unknown — {e:#}");
+                None
+            }
+        };
+        if gate == Some(toryo::config::PlanGate::Auto) {
             let i = t.id.clone();
             let last: Option<u32> = st.read(move |tx| {
                 Ok(tx.query_row(
@@ -1389,8 +1406,12 @@ fn show(id: &str, json: bool) -> Result<i32> {
         let mut doc = views::show_json(task, &t, &atts, &usage, &ap, &events);
         // M19-B2 (AC-6, contract §1.5): the frozen attachments (`[]` without any, edge case 21)
         // (a task `task cleanup` removed the run store of has neither: `[]`)
+        // (one that cannot be read — a tampered manifest — is `null`: unknown, Z3, XN)
         doc["attachments"] = if t.run_store.exists() {
-            serde_json::to_value(toryo::engine::attachments::manifest_of(&st, &t)?.attachments)?
+            match toryo::engine::attachments::manifest_of(&st, &t) {
+                Ok(m) => serde_json::to_value(m.attachments)?,
+                Err(_) => serde_json::Value::Null,
+            }
         } else {
             serde_json::json!([])
         };
@@ -1402,7 +1423,11 @@ fn show(id: &str, json: bool) -> Result<i32> {
             "reviewer": t.reviewer,
         });
         // M19-C1 (AC-12): the frozen plan gate (`human` for a task created before M19)
-        doc["plan_gate"] = frozen_plan_gate(&t)?.as_str().into();
+        // (`null` when the frozen configuration cannot be read — tampered: unknown, Z3, XN)
+        doc["plan_gate"] = match frozen_plan_gate(&t) {
+            Ok(g) => g.as_str().into(),
+            Err(_) => serde_json::Value::Null,
+        };
         // M11-E3: the environments this task deployed to (only then)
         let envs = environments(&st, Some(id))?;
         if !envs.is_empty() {

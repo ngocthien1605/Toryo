@@ -292,3 +292,63 @@ fn m19_ac20_the_r51_evidence_check_covers_an_overridden_profile() {
     assert!(err.contains("  - codex-b: "), "{err}");
     assert_eq!(task(&env, "ST-V").state, St::New, "nothing ran: {err}");
 }
+
+/// Z3 review (D-4: a seat override is that seat's only): `--seat planner=X` changes the planner
+/// alone — a reviewer and an implementer fallback that the configuration leaves to default to the
+/// planner keep the configured planner's profile (XO).
+#[test]
+fn m19_a_planner_override_leaves_the_defaulted_reviewer_and_fallback() {
+    let env = setup("codex-openai");
+    with_codex_b(&env);
+    let (code, v, err) = task_json(&env, "create", "ST-P", &["--seat", "planner=codex-b"]);
+    assert_eq!(code, 0, "{err}");
+    let want =
+        json!({"planner": "codex-b", "implementer": "codex-openai", "reviewer": "claude-max"});
+    assert_eq!(v["seats"], want, "{v}");
+    assert_eq!(show(&env, "ST-P")["seats"], want);
+    let t = task(&env, "ST-P");
+    assert_eq!(t.implementers, vec!["codex-openai", "claude-max"]);
+    // the frozen configuration holds them (a reload applies the same rule to the files)
+    let f = frozen(&env, "ST-P");
+    assert_eq!(
+        f["repo"]["roles"]["reviewer"]["profile"], "claude-max",
+        "{f}"
+    );
+    assert_eq!(
+        f["repo"]["roles"]["implementer"]["fallback"],
+        json!(["claude-max"]),
+        "{f}"
+    );
+}
+
+/// Z3 review: `task config --reload` judges the task's seat overrides over the new files the
+/// way `task create` does — at `error`, a reload that would make the implementer and the
+/// overridden reviewer one kind is refused and changes nothing (XP).
+#[test]
+fn m19_a_reload_judges_the_overridden_seats_like_create() {
+    let env = org("error");
+    let (code, _, err) = task_json(&env, "create", "ST-K", &["--seat", "reviewer=claude-max"]);
+    assert_eq!(code, 0, "{err}");
+    let s = script(&env, "k.json", json!({"planner": [turn(vec![plan()])]}));
+    let (code, err) = toryo(&env, &["run", "ST-K", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(task(&env, "ST-K").state, St::WaitingPlanApproval);
+    let before = task(&env, "ST-K").config_sha256;
+    let org_file = env.repo.join(".toryo").join("toryo-orgchart.yaml");
+    let text = std::fs::read_to_string(&org_file).unwrap();
+    std::fs::write(
+        &org_file,
+        text.replace(
+            "implementer: { profile: codex-openai }",
+            "implementer: { profile: claude-max }",
+        ),
+    )
+    .unwrap();
+    let (code, err) = toryo(&env, &["task", "config", "ST-K", "--reload"], &[]);
+    assert_ne!(code, 0, "{err}");
+    assert!(err.contains("reviewer-differs-from-builder"), "{err}");
+    assert!(err.contains("nothing was changed"), "{err}");
+    let t = task(&env, "ST-K");
+    assert_eq!(t.config_sha256, before);
+    assert_eq!(t.implementers[0], "codex-openai");
+}

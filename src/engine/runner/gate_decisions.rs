@@ -26,9 +26,10 @@ pub fn approve_now(
 pub const AUTO_APPROVER: &str = "auto (plan_gate)";
 
 /// M19-C2 (AC-13, AC-15): `plan_gate: auto` approves the plan gate that is open now — through
-/// the same code as `toryo approve`, with the digest of that occurrence as `--expect` — records
-/// [`AUTO_APPROVER`] and writes `gate_auto_approved`. Only ever the plan gate: the final gate is
-/// never approved automatically.
+/// the same code as `toryo approve`, whose subject check (R32: the registered plan must still
+/// hash to the gate's subject) is the guard — records [`AUTO_APPROVER`] and writes
+/// `gate_auto_approved` with the digest of that occurrence. Only ever the plan gate: the final
+/// gate is never approved automatically.
 pub fn auto_approve_plan(store: &Store, rec: &Recorder, t: &TaskRow) -> Result<()> {
     let gate = t
         .machine
@@ -37,7 +38,7 @@ pub fn auto_approve_plan(store: &Store, rec: &Recorder, t: &TaskRow) -> Result<(
         .with_context(|| format!("{}: no open plan gate (state {:?})", t.id, t.state))?
         .clone();
     let digest = gate_digest(store, &t.id, GateKind::Plan, gate.occurrence)?;
-    approve_as(store, rec, t, GateKind::Plan, Some(&digest), AUTO_APPROVER)?;
+    approve_as(store, rec, t, GateKind::Plan, None, AUTO_APPROVER)?;
     rec.emit(crate::engine::flight::EngineEvent::GateAutoApproved {
         gate: gate_name(GateKind::Plan).into(),
         occurrence: gate.occurrence,

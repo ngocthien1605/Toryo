@@ -452,7 +452,7 @@ pub fn create(
     c: &super::task_check::Checked,
     store: &Store,
     a: CreateArgs,
-) -> Result<(TaskRow, String)> {
+) -> Result<(TaskRow, String, super::attachments::Manifest)> {
     // M19-A3 (AC-4): everything `task check` checks was checked by the caller ([`Checked`])
     let cfg = &c.cfg;
     let (repo, file, text, id) = (c.repo.clone(), c.file.clone(), c.text.clone(), c.id.clone());
@@ -682,7 +682,7 @@ pub fn create(
     super::protect::take_baseline(store, &t, &g, &protect, "v1 (task created)")?;
     not_interrupted()?;
     made.keep();
-    Ok((t, base_ref))
+    Ok((t, base_ref, manifest))
 }
 
 /// The frozen configuration of a task (R35).

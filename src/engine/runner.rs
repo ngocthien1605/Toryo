@@ -954,9 +954,6 @@ fn over_budget_reason(t: &TaskRow, reason: String) -> String {
     )
 }
 
-/// The class of an engine-made reason: its word before the first `:` (`artifact_tampered: …`).
-/// R23-12: only a snake_case word is a class; any other text (no colon, a sentence, nothing
-/// before the colon) is `default`, never a sentence-long class.
 /// M19 (AC-10): the escalation class of a [`Engine::protected_violation`] reason —
 /// `artifact_tampered` for the attachments (and their manifest), else the protected class.
 fn violation_class(reason: &str) -> &'static str {
@@ -967,6 +964,9 @@ fn violation_class(reason: &str) -> &'static str {
     }
 }
 
+/// The class of an engine-made reason: its word before the first `:` (`artifact_tampered: …`).
+/// R23-12: only a snake_case word is a class; any other text (no colon, a sentence, nothing
+/// before the colon) is `default`, never a sentence-long class.
 fn reason_class(reason: &str, default: &str) -> String {
     reason
         .split_once(':')

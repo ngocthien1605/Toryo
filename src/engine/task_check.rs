@@ -461,6 +461,24 @@ fn seat_overrides(cfg: &Effective, given: &[String]) -> (BTreeMap<String, String
     (seats, problems)
 }
 
+/// Z3 (XP): the check of `reviewer-differs-from-builder` on a task's seat overrides, for
+/// `task config --reload` (the same rule as at create): `Err` at `error`, the warning at `warn`;
+/// nothing for a task without `--seat` or at `off`.
+pub fn seat_kinds(cfg: &Effective) -> Result<Option<String>> {
+    if cfg.seats.is_empty() {
+        return Ok(None);
+    }
+    let (_, imps, reviewer) = roles(cfg)?;
+    Ok(match same_kind_seats(cfg, &imps, &reviewer) {
+        Some(m) => match reviewer_level(cfg) {
+            crate::team::Level::Error => anyhow::bail!("{m}"),
+            crate::team::Level::Warn => Some(m),
+            crate::team::Level::Off => None,
+        },
+        None => None,
+    })
+}
+
 /// `checks.reviewer-differs-from-builder` of the org chart; `warn` without one (M11-C3).
 fn reviewer_level(cfg: &Effective) -> crate::team::Level {
     cfg.team
