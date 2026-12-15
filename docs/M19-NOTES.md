@@ -122,11 +122,13 @@ edge case → test tables, and the owner's manual checks.
   HUONG-DAN §7.3: `git branch -d` once merged) — the branch may hold work merged nowhere, and deleting it
   cannot be undone. Kept as it is (conservative); `m19_contract_s5_amendment_1_shapes_and_decisions`
   asserts the branch is kept. Proposal: §5.5 says the branch is kept, and rustshot offers to delete it after
-  the merge.
+  the merge. **Owner's decision (2026-12-15): Toryo stays as it is**; the contract text is the owner's to
+  change (D-5).
 - **P-3 (`verify_command.exit`, §5.2):** the table says "`exit` (integer or null)". Toryo leaves the key
   out when a command has no exit code (killed on a timeout; the M10 event shape, which existing tests and
   `watch` read). A reader that maps a missing `exit` to null sees the same thing; changing the event shape
-  is not needed. Proposal: §5.2 says "integer, or absent".
+  is not needed. Proposal: §5.2 says "integer, or absent". **Owner's decision (2026-12-15): Toryo stays as it
+  is**; the contract text is the owner's to change (D-5).
 
 ## AC → test
 
