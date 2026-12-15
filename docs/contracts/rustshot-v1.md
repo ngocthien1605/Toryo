@@ -212,6 +212,8 @@ These rules hold with `auto`:
 
 ## 5. Amendment 1 (2026-12-15, owner) — shapes taken from Toryo M19
 
+Amended again on 2026-12-15 by the owner for contract proposals P-2 (`task cleanup` keeps the branch, §5.5) and P-3 (`verify_command.exit` may be absent, §5.2): the text follows Toryo.
+
 This section documents shapes that already exist in Toryo M19, and fixes what follows each decision. It adds no
 new command and no new key, so `"contract"` stays `1`. Where §1–§4 and this section differ, this section wins.
 
@@ -239,7 +241,7 @@ The fields rustshot may rely on, by `type`:
 | `state_changed` | `from`, `to` (state names of §3), `event` |
 | `stage_started` | `stage`, `attempt`, `profile` (optional) |
 | `stage_finished` | `stage`, `attempt`, `status` (`running`, `succeeded`, `failed`, `interrupted` or `cancelled`), `error_class` (optional) |
-| `verify_command` | `name`, `exit` (integer or null), `timed_out`, `ok` |
+| `verify_command` | `name`, `exit` (integer; **absent** when the command has no exit code, for example killed on a timeout — read a missing `exit` as null), `timed_out`, `ok` |
 | `gate_opened` | `gate` (`plan` / `final`), `occurrence` |
 | `gate_auto_approved` | `gate`, `occurrence`, `subject_digest` |
 | `run_ended` | `state`, `next_action`; optional: `from`, `error`, `outcome` (`done`, `waiting`, `stopped`, `error` or `panicked`), `exit_code` |
@@ -277,4 +279,4 @@ the source for the Diff tab.
 | `reject --gate plan\|final --reason …` | Records the rejection. The task waits, with no owner, for its revision. | Starts a detached `toryo run <ID>`, so the revision starts without another click |
 | `stop <ID>` | Asks the owner to stop, and waits for the answer. | Nothing. **Resume** continues it later. |
 | `resume <ID> [--note …]` | **Recovers and drives the task itself, up to the next gate or escalation.** It can run for hours. | Starts it **detached**, in the same way as `run`, with its output in the task's log file. rustshot does **not** start another `run` after a resume, because a second one would be refused with `task_active`. |
-| `task cleanup <ID>` | Removes the worktree and the branch, with `--force` as needed. | Removes the task from its index |
+| `task cleanup <ID>` | Removes the worktree and the run store. **Keeps the branch `toryo/<ID>`**, which may hold work merged nowhere. | Removes the task from its index. It may offer the user to delete the branch separately (`git branch -d`, which refuses an unmerged branch) |

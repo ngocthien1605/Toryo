@@ -753,7 +753,7 @@ fn m19_ac21_the_contract_file_is_the_owners_copy() {
     let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
     assert_eq!(
         toryo::engine::task::sha256_hex(text.as_bytes()),
-        "459cfd538b06248f80cbd970ffd98ed86122c3f8e0e3a100b6c44f8e0ec05d1b"
+        "70f2ead4edfbf04cc221a1408e7db1a22274aca61b76d67cb563c5fc6ff7218f"
     );
 }
 
