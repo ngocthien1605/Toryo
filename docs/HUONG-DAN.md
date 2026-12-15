@@ -1327,7 +1327,8 @@ File [`docs/contracts/rustshot-v1.md`](contracts/rustshot-v1.md) là hợp đồ
 - Lỗi là tài liệu `problems`, mỗi problem có class: `task_file`, `task_id`, `task_exists`, `attachment`, `seat`,
   `plan_gate`, `config`.
 - Exit code: `0` ok · `1` lỗi (chỉ `contract`, `task check`, `task create --json`) · `2` lỗi cú pháp lệnh (clap, stdout
-  rỗng) — và lỗi runtime của các lệnh khác như trước (Contract proposal P-1) · `3` `task_active`.
+  rỗng) — và lỗi runtime của các lệnh khác như trước; vì vậy rustshot coi **mọi exit khác 0** là thất bại (contract §5.1,
+  amendment 1 của anh) · `3` `task_active`.
 
 **Việc anh cần tự kiểm trên Windows với CLI thật** (agent chưa bao giờ chạy `claude` / `codex` thật): xem cuối
 `docs/M19-NOTES.md` — một lượt Codex với `--image=`, một lượt Claude đọc ảnh qua `--add-dir` (canary quyết định D-2

@@ -756,3 +756,216 @@ fn m19_ac21_the_contract_file_is_the_owners_copy() {
         "459cfd538b06248f80cbd970ffd98ed86122c3f8e0e3a100b6c44f8e0ec05d1b"
     );
 }
+
+/// Contract §5 (amendment 1): a human-gated task through every decision — the event lines'
+/// envelope and per-type fields (§5.2), `VERIFY_RESULT.json` (§5.3), no `base_sha` in `task
+/// show` (§5.4) and what runs after each decision (§5.5). `task cleanup` keeps the branch, and a
+/// `verify_command` without an exit code leaves `exit` out: contract proposals P-2 and P-3.
+#[cfg(feature = "m0-kit")]
+#[test]
+fn m19_contract_s5_amendment_1_shapes_and_decisions() {
+    use common::*;
+    let env = setup("codex-openai");
+    let (code, out, err) = json_cmd(
+        &env,
+        &["task", "create", "--file", "TASK.md", "--id", "C6-1"],
+    );
+    assert_eq!(code, 0, "{err}");
+    let created = one_doc(&out);
+    assert!(
+        created["base_sha"].as_str().is_some_and(|s| s.len() == 40),
+        "{created}"
+    );
+    let s = script(
+        &env,
+        "c6.json",
+        json!({
+            "planner": [turn(vec![plan()]), turn(vec![plan()])],
+            "implementer": [turn(vec![write("src/Calculator.psm1", DIVIDE), implementation()])],
+            "reviewer": [turn(vec![approved()])],
+        }),
+    );
+    let show = || {
+        let (code, out, err) = json_cmd(&env, &["task", "show", "C6-1"]);
+        assert_eq!(code, 0, "{err}");
+        one_doc(&out)
+    };
+    let open_digest = |gate: &str| -> String {
+        let v = show();
+        let g = v["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["status"] == "open" && g["gate"] == gate)
+            .unwrap_or_else(|| panic!("no open {gate} gate: {v}"))
+            .clone();
+        g["subject_digest"].as_str().unwrap()[..12].to_string()
+    };
+    let events = || -> Vec<Value> {
+        let text = std::fs::read_to_string(show()["events_file"].as_str().unwrap()).unwrap();
+        text.lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let (code, err) = toryo(&env, &["run", "C6-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(show()["state"], "WaitingPlanApproval");
+    // §5.4: `task show` has no base_sha
+    assert!(show().get("base_sha").is_none(), "{}", show());
+
+    // §5.5 reject: records the rejection; the task waits, with no owner, for its revision
+    let (code, err) = toryo(
+        &env,
+        &[
+            "reject",
+            "C6-1",
+            "--gate",
+            "plan",
+            "--reason",
+            "smaller steps",
+        ],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = show();
+    assert_eq!(v["state"], "Planning", "{v}");
+    assert!(v["active_owner"].is_null(), "{v}");
+    let (code, err) = toryo(&env, &["run", "C6-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(show()["state"], "WaitingPlanApproval");
+
+    // §5.5 approve plan (human gate): records the approval, does not drive the task
+    let before = events().len();
+    let d = open_digest("plan");
+    let (code, err) = toryo(
+        &env,
+        &["approve", "C6-1", "--gate", "plan", "--expect", &d],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = show();
+    assert_eq!(v["state"], "Implementing", "{v}");
+    assert!(v["active_owner"].is_null(), "{v}");
+    assert!(
+        events()[before..]
+            .iter()
+            .all(|e| e["type"] != "stage_started"),
+        "approve ran a stage"
+    );
+
+    // §5.5 resume: recovers and drives the task itself, up to the next gate
+    let (code, err) = toryo(&env, &["resume", "C6-1", "--fake-agents", &s], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(show()["state"], "WaitingFinalApproval", "{err}");
+
+    // §5.3: VERIFY_RESULT.json — pass and commands[] (name, exit, ms, output_tail)
+    let t = task(&env, "C6-1");
+    let vr: Value =
+        serde_json::from_slice(&std::fs::read(t.artifacts().join("VERIFY_RESULT.json")).unwrap())
+            .unwrap();
+    assert!(vr["pass"].is_boolean(), "{vr}");
+    let cmds = vr["commands"].as_array().unwrap();
+    assert!(!cmds.is_empty(), "{vr}");
+    for c in cmds {
+        assert!(c["name"].is_string(), "{c}");
+        assert!(c["exit"].is_i64() || c["exit"].is_null(), "{c}");
+        assert!(c["ms"].is_u64(), "{c}");
+        assert!(c["output_tail"].is_string(), "{c}");
+    }
+
+    // §5.5 approve final: completes the task; nothing runs after it
+    let d = open_digest("final");
+    let (code, err) = toryo(
+        &env,
+        &["approve", "C6-1", "--gate", "final", "--expect", &d],
+        &[],
+    );
+    assert_eq!(code, 0, "{err}");
+    let v = show();
+    assert_eq!(v["state"], "Completed", "{v}");
+    let decided: Vec<&str> = v["gates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["status"].as_str().unwrap())
+        .collect();
+    assert!(
+        decided.contains(&"rejected") && decided.contains(&"approved"),
+        "{v}"
+    );
+
+    // §5.2: every line has the envelope; the fields rustshot relies on, by type
+    let all = events();
+    let mut seen = std::collections::BTreeSet::new();
+    for e in &all {
+        assert_eq!(e["v"], 1, "{e}");
+        assert!(e["seq"].is_u64() && e["ts"].is_string(), "{e}");
+        assert_eq!(e["task"], "C6-1", "{e}");
+        assert!(e["generation"].is_i64(), "{e}");
+        let ty = e["type"].as_str().unwrap();
+        seen.insert(ty.to_string());
+        let need: &[&str] = match ty {
+            "state_changed" => &["from", "to", "event"],
+            "stage_started" => &["stage", "attempt"],
+            "stage_finished" => &["stage", "attempt", "status"],
+            "verify_command" => &["name", "timed_out", "ok"],
+            "gate_opened" => &["gate", "occurrence"],
+            "gate_auto_approved" => &["gate", "occurrence", "subject_digest"],
+            "run_ended" => &["state", "next_action"],
+            _ => &[],
+        };
+        for k in need {
+            assert!(e.get(*k).is_some(), "`{ty}` lacks `{k}`: {e}");
+        }
+        if ty == "stage_finished" {
+            let st = e["status"].as_str().unwrap();
+            assert!(
+                ["running", "succeeded", "failed", "interrupted", "cancelled"].contains(&st),
+                "{e}"
+            );
+        }
+        if ty == "verify_command" {
+            // P-3: `exit` is an integer when present; a command without an exit code omits it
+            assert!(e.get("exit").is_none_or(|x| x.is_i64()), "{e}");
+        }
+        if ty == "gate_opened" {
+            assert!(
+                ["plan", "final"].contains(&e["gate"].as_str().unwrap()),
+                "{e}"
+            );
+        }
+        assert!(
+            ![
+                "task_created",
+                "gate_approved",
+                "gate_rejected",
+                "resumed",
+                "task_cleaned"
+            ]
+            .contains(&ty),
+            "§5.2 says there is no `{ty}` event"
+        );
+    }
+    for ty in [
+        "state_changed",
+        "stage_started",
+        "stage_finished",
+        "verify_command",
+        "gate_opened",
+        "run_ended",
+    ] {
+        assert!(seen.contains(ty), "no `{ty}` event in {seen:?}");
+    }
+
+    // §5.5 cleanup: the worktree is removed; the branch is kept (contract proposal P-2)
+    let (code, err) = toryo(&env, &["task", "cleanup", "C6-1"], &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(!t.worktree.exists());
+    let o = std::process::Command::new("git")
+        .args(["-C"])
+        .arg(&env.repo)
+        .args(["rev-parse", "--verify", "--quiet", "refs/heads/toryo/C6-1"])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "the branch toryo/C6-1 is kept");
+}

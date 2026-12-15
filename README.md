@@ -143,7 +143,8 @@ the frozen interface another program (rustshot) drives Toryo through: `toryo con
 `task create --json`, and `"contract": 1` in every `--json` document (`doctor --json` is an object
 `{"contract":1,"checks":[…]}`). A refusal is a problems document with a class (`task_file`, `task_id`, `task_exists`,
 `attachment`, `seat`, `plan_gate`, `config`). Exit codes: 0 ok, 1 error (from `contract`, `task check`,
-`task create --json`), 2 usage — and a runtime error of every other command, see `docs/M19-NOTES.md` P-1 — 3
+`task create --json`), 2 usage — and a runtime error of every other command, so rustshot treats any non-zero exit
+as a failure (contract §5.1) — 3
 `task_active`.
 
 The repository file is chosen by `--config`, else `./toryo.yaml` — the file in the folder you run `toryo` **in** (the

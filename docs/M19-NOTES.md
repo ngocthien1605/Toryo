@@ -38,7 +38,8 @@ edge case → test tables, and the owner's manual checks.
 | D1–D4 `--seat role=profile` (class `seat`), frozen in `Effective.seats` and applied to `repo.roles`; `seats` in check, create, show; kept by `--reload`; fallback chain without the override; refused with `candidates`; `reviewer-differs-from-builder` on the overridden seats; R51 through the task's profiles | `8f3bcd5` | `m19_seats::m19_ac17_a_seat_override_is_frozen_and_shown`, `m19_ac17_bad_seats_are_class_seat`, `m19_ac18_an_implementer_override_keeps_the_fallback_chain_without_it`, `m19_ac18_an_implementer_override_with_candidates_is_refused`, `m19_ec15_reviewer_differs_from_builder_judges_the_overridden_seats`, `m19_ec14_reload_keeps_the_seat_override`, `m19_ac20_the_r51_evidence_check_covers_an_overridden_profile` (1035 passed) | Z1 |
 | Z1 contract conformance, one test per section; AC-4 parity over every class; AC-21 hash of the contract file | `7c43f21` | `m19_contract::m19_contract_s1_2_the_check_document`, `m19_contract_s1_3_the_created_task_document`, `m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates`, `m19_contract_s0_4_task_active_exits_3`, `m19_ac21_the_contract_file_is_the_owners_copy` (1040 passed) | Z2 |
 | Z2 documentation: README (commands, M19 section, contract link), HUONG-DAN §5.12 (Vietnamese), DECISIONS X64–X83, STATUS (N-26, N-27 in the open list), this file's AC → test, edge case → test and manual-check sections; edge case 7's test named `m19_ec07_*` | `ab2f5a0` | names in the tables checked by grep (1040 passed) | Z3 |
-| Z3 `/code-review` (high, full diff against main) and `/security-review`: 9 review findings checked — fixed with a test: `status`/`show` survive one tampered task (XN), `--seat planner` moves only the planner (XO), reload judges the overridden seats (XP), the check text names the plan gate, `create` returns the manifest it wrote, attachments read through a no-follow handle (XQ), the automatic approval's self-compared `--expect` dropped; not reproduced: a failed automatic approval left waiting (recovery escalates first — regression test kept); security review: no findings | see `git log --grep M19-Z3` | `m19_plan_gate::m19_a_tampered_frozen_configuration_does_not_stop_status_or_show`, `m19_a_failed_automatic_approval_escalates_and_approves_nothing`, `m19_task_check_text_names_the_plan_gate`, `m19_seats::m19_a_planner_override_leaves_the_defaulted_reviewer_and_fallback`, `m19_a_reload_judges_the_overridden_seats_like_create`, `attachments::tests::m19_an_attachment_is_opened_without_following_a_link` (1046 passed) | Z4 |
+| Z3 `/code-review` (high, full diff against main) and `/security-review`: 9 review findings checked — fixed with a test: `status`/`show` survive one tampered task (XN), `--seat planner` moves only the planner (XO), reload judges the overridden seats (XP), the check text names the plan gate, `create` returns the manifest it wrote, attachments read through a no-follow handle (XQ), the automatic approval's self-compared `--expect` dropped; not reproduced: a failed automatic approval left waiting (recovery escalates first — regression test kept); security review: no findings | `8deef77` | `m19_plan_gate::m19_a_tampered_frozen_configuration_does_not_stop_status_or_show`, `m19_a_failed_automatic_approval_escalates_and_approves_nothing`, `m19_task_check_text_names_the_plan_gate`, `m19_seats::m19_a_planner_override_leaves_the_defaulted_reviewer_and_fallback`, `m19_a_reload_judges_the_overridden_seats_like_create`, `attachments::tests::m19_an_attachment_is_opened_without_following_a_link` (1046 passed) | Z4 |
+| Z5 the owner's contract amendment 1 (`a6864f8`) checked against the code: §5.1 settles P-1 (nothing to change); §5.2 event envelope and fields, §5.3 `VERIFY_RESULT.json`, §5.4 no `base_sha` in `task show`, §5.5 what runs after each decision — as implemented; two differences kept and proposed: P-2 (cleanup keeps the branch), P-3 (`exit` absent, not null) | see `git log --grep M19-Z5` | `m19_contract::m19_contract_s5_amendment_1_shapes_and_decisions` (1047 passed) | — |
 
 ## Decided without the owner
 
@@ -114,7 +115,18 @@ edge case → test tables, and the owner's manual checks.
   `task check` and `task create --json`; every other command keeps 2 for a runtime error. rustshot should
   treat 2 from `approve`, `reject`, `stop`, `resume`, `task cleanup`, `task show`, `run` as an error and show
   stderr's last line. Proposal: either the contract says so, or a later milestone moves every runtime error
-  to 1 (changing those 16 assertions).
+  to 1 (changing those 16 assertions). **Settled** by the owner's amendment 1 (contract §5.1, 2026-12-15):
+  rustshot treats any non-zero exit of those commands as a failure; Toryo is unchanged.
+- **P-2 (`task cleanup` and the branch, §5.5):** amendment 1 says cleanup "removes the worktree and the
+  branch". Toryo removes the worktree and the run store and **keeps** the branch `toryo/<ID>` (README,
+  HUONG-DAN §7.3: `git branch -d` once merged) — the branch may hold work merged nowhere, and deleting it
+  cannot be undone. Kept as it is (conservative); `m19_contract_s5_amendment_1_shapes_and_decisions`
+  asserts the branch is kept. Proposal: §5.5 says the branch is kept, and rustshot offers to delete it after
+  the merge.
+- **P-3 (`verify_command.exit`, §5.2):** the table says "`exit` (integer or null)". Toryo leaves the key
+  out when a command has no exit code (killed on a timeout; the M10 event shape, which existing tests and
+  `watch` read). A reader that maps a missing `exit` to null sees the same thing; changing the event shape
+  is not needed. Proposal: §5.2 says "integer, or absent".
 
 ## AC → test
 
@@ -143,7 +155,7 @@ Integration tests are in `tests/m19_contract.rs`, `tests/m19_attachments.rs`, `t
 | AC-18 | `m19_seats::m19_ac18_an_implementer_override_keeps_the_fallback_chain_without_it`, `m19_ac18_an_implementer_override_with_candidates_is_refused` |
 | AC-19 | `m19_seats::m19_ec15_reviewer_differs_from_builder_judges_the_overridden_seats` (`error`, `warn`, `off`) |
 | AC-20 | `m19_seats::m19_ac20_the_r51_evidence_check_covers_an_overridden_profile` |
-| AC-21 | `m19_contract::m19_ac21_the_contract_file_is_the_owners_copy`, `m19_contract_s1_2_*`, `m19_contract_s1_3_*`, `m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates`, `m19_contract_s0_4_task_active_exits_3` |
+| AC-21 | `m19_contract::m19_ac21_the_contract_file_is_the_owners_copy`, `m19_contract_s5_amendment_1_shapes_and_decisions` (§5), `m19_contract_s1_2_*`, `m19_contract_s1_3_*`, `m19_contract_s1_5_s1_7_s2_s3_a_task_through_its_gates`, `m19_contract_s0_4_task_active_exits_3` |
 | AC-22 | this file, `README.md`, `docs/HUONG-DAN.md` §5.12, `docs/DECISIONS.md` X64–X86, `docs/STATUS.md` |
 | AC-23 | the four checks and CI on pull request #18 (see the Progress table) |
 
