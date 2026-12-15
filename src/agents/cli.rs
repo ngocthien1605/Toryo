@@ -140,7 +140,7 @@ struct Launch {
 }
 
 impl CliSession {
-    fn build(&self, prompt: &str) -> Result<Launch> {
+    fn build(&self, prompt: &str, attachments: &[PathBuf]) -> Result<Launch> {
         let exe = PathBuf::from(expand_vars(&self.profile.exe)?);
         let model = self
             .req
@@ -164,6 +164,17 @@ impl CliSession {
                     }
                 };
                 l.mode = self.claude_mode;
+                // M19-B5 (D-2, AC-9): the attachments folder, the only extra `--add-dir`
+                l.attachments_dir = match super::attach::claude_dir(attachments) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        return Ok(Launch {
+                            args: l.argv().1,
+                            prompt: prompt.to_string(),
+                            refused: vec![format!("{e:#}")],
+                        })
+                    }
+                };
                 l.json_schema = self.req.schema.clone();
                 l.context_file = self.req.context_file.clone();
                 l.model = model;
@@ -196,8 +207,16 @@ impl CliSession {
                     output_schema: schema_path,
                     resume_thread: self.external.clone(),
                     extra_args: vec![],
+                    images: Vec::new(),
                 };
-                let preflight = l.check();
+                let mut preflight = l.check();
+                // M19-B4 (D-2, AC-8): one `--image=` per attachment on a fresh exec; a path it
+                // cannot take refuses the turn (fail closed)
+                let mut l = l;
+                match super::attach::codex_images(attachments, l.resume_thread.is_some()) {
+                    Ok(i) => l.images = i,
+                    Err(e) => preflight.refused.push(format!("{e:#}")),
+                }
                 for w in &preflight.warnings {
                     crate::errln!("WARNING: {w}");
                 }
@@ -264,7 +283,7 @@ impl AgentSession for CliSession {
         if let Some(t) = self.task.take() {
             let _ = t.await;
         }
-        let launch = self.build(&input.prompt)?;
+        let launch = self.build(&input.prompt, &input.attachments)?;
         let (tx, rx) = mpsc::unbounded_channel();
         self.rx = Some(rx);
         self.done = false;

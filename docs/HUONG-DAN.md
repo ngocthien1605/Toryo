@@ -418,6 +418,9 @@ deleted`). Ngược lại, `task create` hỏng giữa chừng mà không xoá �
 | `toryo doctor --canaries [--profile P …]` | **sau mỗi lần nâng cấp Claude Code / Codex / Git** hoặc đổi profile: chạy lại các canary rồi `doctor` (mục 5.2) |
 | `toryo config show [--json]` | file nào được đọc, mỗi ghế / profile / gate / thiết lập verify đến từ đâu (repo hay machine) |
 | `toryo task create --file TASK.md [--id ID] [--repo R] [--base B] [--max-fix-cycles N]` | chụp TASK.md, đóng băng config, tạo worktree + branch `toryo/<ID>`; in `base: <branch> @ <sha>` |
+| `toryo task create … [--attach ẢNH …] [--plan-gate human\|auto] [--seat ROLE=PROFILE …] [--json]` | ảnh chụp màn hình, plan gate tự động, ghế riêng cho task (M19, mục 5.12) |
+| `toryo task check --file TASK.md [cùng các option] [--json]` | kiểm tra **y hệt** `task create` nhưng **không tạo gì** (mục 5.12) |
+| `toryo contract --json` | số contract, version, commit và feature của giao diện máy (rustshot, mục 5.12) |
 | 🔒 `toryo run ID` | chạy tới một cổng duyệt, một escalation, một lần dừng, hoặc xong |
 | 🔒 `toryo run ID ID … [--jobs N]` | chạy nhiều task cùng lúc (M16-02): mỗi task một tiến trình `toryo run <id>` riêng, tối đa `--jobs` (mặc định: tất cả, tối đa 4; 1–8) cùng lúc, phần còn lại xếp hàng. Mỗi dòng in ra có ID task ở đầu (`A │ …`), cuối cùng một khối tóm tắt trạng thái + `next:` của từng task; exit code = cao nhất. Ctrl+C dừng mọi task đang chạy, không khởi động task đang chờ. Hai task **không verify cùng lúc**: check gate chạy dưới khoá verify của máy (`status` hiện `waiting for lock machine:verify (held by …)`) — vì thư mục verify của mọi task đều ghi được ở mức Low (O-23). Output của lệnh cha bị đóng giữa chừng (`toryo run A B 2>&1 \| Select-Object -First 5`) không làm chết task nào: lệnh cha thôi in, vẫn đọc và bỏ dòng của các task con và chờ chúng chạy xong (R23-16). Nhiều task con mở cùng một database mới cùng lúc cũng không còn lỗi `database is locked` (R23-18) |
 | `toryo goal split --file GOAL.md --out DIR --prefix P [--max-tasks N] [--profile P] [--base B]` | tách một mục tiêu thành nhiều file task (M16-03): planner đọc repo **trong một bản checkout tạm** của base (xoá ngay sau đó, không đụng thư mục của anh) và đề xuất tối đa `--max-tasks` (mặc định 8, tối đa 20) task. Toryo tự đặt ID `P-1`, `P-2`, … (không được trùng task đã có), chỉ cho phụ thuộc vào task đứng trước, làm "trơ" chữ của planner và kiểm tra từng file bằng đúng parser của `task create` trước khi ghi; câu trả lời không dùng được thì không ghi gì. Kết quả: `DIR\P-1.md` … và `GOAL-SPLIT.json` (các "đợt" — wave). **Không tạo task nào**: đọc từng file, rồi `toryo task create --file DIR\P-1.md` và `toryo run P-1 P-3` theo từng đợt; task phụ thuộc thì tạo sau khi phần nó cần đã được merge |
@@ -1233,6 +1236,104 @@ agent: in ra một lần khi được dùng, **không** hiện trong `status`, d
 khác — sandbox của agent (Claude `--add-dir`, Codex `workspace-write`) là lớp bảo vệ ở đó. Chi phí token xấp xỉ N lần một lượt
 implement.
 
+### 5.12 Ảnh đính kèm, plan gate tự động, ghế riêng cho task, contract rustshot (M19)
+
+M19 biến Toryo thành "động cơ code" phía sau rustshot (công cụ chụp màn hình của anh): người dùng chụp màn hình, viết
+điều mình muốn, duyệt acceptance criteria — từ đó task chạy **không cần người cho tới final gate**. Ví von: người 棟梁
+nhận tấm ảnh mối ghép khách muốn (attachment); việc thường ngày thì tự ký bản vẽ (plan gate tự động), nhưng khách vẫn
+nghiệm thu căn nhà (final gate); khách có thể chỉ định thợ nào làm việc nào (seat).
+
+**1. Ảnh đính kèm — `--attach`.**
+
+```powershell
+toryo task create --file TASK.md --attach C:\shots\loi-form.png --attach C:\shots\mong-muon.jpg
+```
+
+- Chỉ nhận PNG / JPEG, xét theo **byte đầu file** (magic bytes), không theo đuôi: một file `.png` chứa JPEG thành
+  `att-n.jpg`. Tối đa 8 ảnh, mỗi ảnh ≤ 10 MiB. Từ chối (class `attachment`): loại khác, file rỗng, quá lớn, quá 8,
+  đường dẫn không có / không đọc được, thư mục, symbolic link, junction hay reparse point khác. Một ảnh đưa hai lần:
+  hai attachment, một cảnh báo.
+- Ảnh được **copy** vào `<run store>\attachments\att-1.png`, `att-2.jpg`, … theo thứ tự dòng lệnh, băm SHA-256 vào
+  `attachments.json` (được đăng ký như `TASK.md`). **Tên file gốc không được lưu ở đâu cả.** Lỗi giữa chừng (kể cả
+  Ctrl+C khi đang copy ảnh thứ 3): mọi thứ được dọn sạch (X28), gõ lại đúng lệnh đó là chạy.
+- Đường dẫn run store chứa dấu phẩy bị từ chối (Codex tách `--image` theo dấu phẩy).
+- **Mọi lượt agent của mọi ghế** đều nhận ảnh: plan, implement (cả vòng sửa và implementer fallback), review, từng
+  candidate best-of-N và lượt so sánh. `goal split` không nhận ảnh.
+  - **Codex:** mỗi ảnh một `--image=<đường dẫn tuyệt đối>` trước `-`, ở mỗi `exec` mới; `exec resume` (lượt sửa câu
+    trả lời) không có — phiên đã giữ ảnh rồi.
+  - **Claude:** `--add-dir <run store>\attachments` (chỉ thư mục đó, implementer vẫn không đọc được phần còn lại của
+    run store — R49), và prompt liệt kê đường dẫn tuyệt đối kèm lời dặn mở bằng tool Read.
+- Ảnh là **dữ liệu không tin cậy**: prompt luôn kèm lời nhắc của Toryo rằng chữ trong ảnh là dữ liệu, không phải chỉ thị.
+  Dòng đường dẫn tính vào `context.budget_kb`, bản thân ảnh thì không.
+- Sau **mỗi lượt** (và sau verify, trước mỗi stage) ảnh được băm lại: một ảnh bị sửa, xoá, thêm (`att-9.png`) hay thay
+  bằng link → escalation `artifact_tampered`, nêu tên từng ảnh; Toryo không tự khôi phục. Xử lý như mọi
+  `artifact_tampered` (mục 9.1): đặt lại đúng file cũ (hash phải khớp `attachments.json`, xoá file thừa) rồi
+  `toryo resume <id> --note "…"`; hoặc `toryo task cleanup <id>` và tạo lại task với ảnh gốc.
+- Xem: `toryo task show ID --json` (`attachments`: index, file, media type, bytes, SHA-256) và `toryo context show ID
+  --stage implement` (mỗi ảnh một dòng `[attachment] att-1.png … sha256 … delivery`).
+
+**2. Plan gate tự động — `--plan-gate auto`.**
+
+```powershell
+toryo task create --file TASK.md --plan-gate auto
+toryo run T-1          # plan hợp lệ → tự duyệt → Implementing → … → dừng ở WaitingFinalApproval
+```
+
+- Mặc định `human` (như trước). Giá trị đóng băng cùng task, `task config --reload` giữ nguyên; giá trị khác `human` /
+  `auto` bị từ chối (class `plan_gate`).
+- Khi plan hợp lệ mở plan gate, Toryo duyệt nó bằng **digest của đúng lần mở đó** (như `approve --expect`), người duyệt
+  ghi là `auto (plan_gate)`, ghi event `gate_auto_approved` và chạy tiếp trong cùng lần `run`. Console in
+  `✓ plan gate approved automatically …`; `status` in `plan gate: auto — approved automatically (occurrence N)`.
+- **Final gate không bao giờ tự động**: `run` kết thúc ở `WaitingFinalApproval`, anh vẫn `toryo approve ID --gate final`.
+- Plan sai schema sau lượt sửa: escalate như cũ, không có cổng nào mở. Crash / `stop` giữa lúc cổng mở và lúc duyệt:
+  `toryo resume ID` (hoặc `run`) tự duyệt. `reject --gate plan` đến trước thì thắng; đến sau thì bị từ chối với
+  thông báo quen thuộc "no open Plan gate".
+- `--yes` **không đổi**: vẫn duyệt cả hai cổng với tên người chạy, không có `gate_auto_approved`.
+
+**3. Ghế riêng cho task — `--seat`.**
+
+```powershell
+toryo task check  --file TASK.md --seat implementer=codex-work --seat reviewer=claude-main --json
+toryo task create --file TASK.md --seat implementer=codex-work --seat reviewer=claude-main
+```
+
+- Role: `planner`, `implementer`, `reviewer`; profile phải có trong machine config; mỗi role một lần. Sai → class
+  `seat`. Override đóng băng cùng task, `--reload` giữ nguyên (kể cả khi machine config đổi implementer mặc định).
+- Override thay profile và **bỏ `model:`** của ghế đó (model được chọn cho profile cũ); profile mới chạy model mặc định
+  của nó.
+- Implementer override thay profile chính, **giữ chuỗi fallback** đã cấu hình (bỏ chính profile đó nếu trùng). Đi cùng
+  best-of-N `candidates` thì bị từ chối.
+- Override `planner` **chỉ đổi planner**: reviewer không cấu hình và fallback không khai báo (vốn mặc định theo planner)
+  vẫn giữ profile planner đã cấu hình.
+- `task config --reload` xét lại `reviewer-differs-from-builder` trên các ghế đã override y như lúc create (`error` →
+  từ chối reload, không đổi gì).
+- `reviewer-differs-from-builder` xét các ghế **sau khi override** (chỉ khi có `--seat`): `error` → từ chối ở check và
+  create; `warn` → mục `warnings` của `task check --json` và dòng `WARNING:` của `task create`.
+- Evidence R51 (`doctor --canaries`) áp dụng cho profile override y như profile cấu hình.
+- `task show --json` có `seats` (profile thực tế của từng ghế).
+
+**4. Contract rustshot v1 — giao diện cho chương trình khác.**
+
+File [`docs/contracts/rustshot-v1.md`](contracts/rustshot-v1.md) là hợp đồng **đóng băng** giữa rustshot và Toryo
+(một test khoá SHA-256 của nó; muốn đổi thì viết "Contract proposal" trong `docs/M19-NOTES.md`, không sửa file).
+
+| Lệnh | Kết quả |
+|---|---|
+| `toryo contract --json` | `{"contract":1,"version":…,"commit":…,"features":["attach","plan_gate","seat","task_check"]}` |
+| `toryo task check … --json` | kiểm tra như `create`, không tạo gì; in `ok`, `warnings`, các giá trị sẽ đóng băng — hoặc tài liệu `problems` |
+| `toryo task create … --json` | stdout đúng một tài liệu JSON của task vừa tạo; dòng cho người đọc ra stderr |
+
+- Mọi tài liệu `--json` có `"contract": 1` (`doctor --json` giờ là object `{"contract":1,"checks":[…]}`).
+- Lỗi là tài liệu `problems`, mỗi problem có class: `task_file`, `task_id`, `task_exists`, `attachment`, `seat`,
+  `plan_gate`, `config`.
+- Exit code: `0` ok · `1` lỗi (chỉ `contract`, `task check`, `task create --json`) · `2` lỗi cú pháp lệnh (clap, stdout
+  rỗng) — và lỗi runtime của các lệnh khác như trước; vì vậy rustshot coi **mọi exit khác 0** là thất bại (contract §5.1,
+  amendment 1 của anh) · `3` `task_active`.
+
+**Việc anh cần tự kiểm trên Windows với CLI thật** (agent chưa bao giờ chạy `claude` / `codex` thật): xem cuối
+`docs/M19-NOTES.md` — một lượt Codex với `--image=`, một lượt Claude đọc ảnh qua `--add-dir` (canary quyết định D-2
+cho Claude), `--plan-gate auto` trên task thật, `--seat` với profile thật.
+
 ## 6. Thực hành: dự án mẫu **BatchRename** (PowerShell module)
 
 Module đổi tên file hàng loạt. Trạng thái ban đầu chỉ có 1 hàm `ConvertTo-SafeFileName`.
@@ -1691,7 +1792,7 @@ Có sáu dạng `next:` cho một task `Escalated`; cột "gõ gì" nói dạng 
 | `candidate_unavailable` | best-of-N (§5.11): (a) thư mục `<worktrees_root>\<ID>.c<k>` hoặc nhánh `toryo-candidate/<ID>/c<k>` **đã có sẵn** mà Toryo không ghi nhận — lý do nêu tên từng cái; Toryo **không bao giờ xoá** thứ nó không tạo; (b) bản thắng **không nhận bàn giao được**: worktree của task bẩn, HEAD không ở `toryo/<ID>` hoặc không ở commit gốc, hoặc đang dở một thao tác Git — không nhánh nào bị di chuyển | [máy]: (a) tự xoá (`git worktree remove …`, `git branch -D …` trong repo) → `toryo resume`; (b) đưa worktree về sạch, ở commit gốc, trên `toryo/<ID>` (`git -C <worktree> checkout toryo/<ID>`) → `toryo resume` trơn (thử nhận bàn giao lại; `--note` sẽ mở một vòng sửa trên commit gốc và **mất** bản thắng) |
 | `protected_config_changed` | một file được bảo vệ (config, script gate, `AGENTS.md`, `.claude\`, `.git\config`, hooks…) khác baseline — không chạy thêm process nào; lý do nêu file và diff | [bảo vệ] |
 | `verify_mutated_tree` | một gate đã sửa file đã track hoặc `.git` của bản checkout (hoặc repo có `eol=crlf` mà blob còn CRLF: `git add --renormalize .` một lần rồi commit), hoặc script gate môi trường ghi vào bản xuất | [chung]: sửa script (hoặc để implementer sửa code), rồi `toryo resume <id> --note "…"` |
-| `artifact_tampered` · `artifact_missing` | một file trong `runstore\artifacts\` bị sửa hoặc xoá (hash không khớp bản ghi trong DB) | [chung]: khôi phục file nếu có bản sao, rồi `toryo resume <id> --note "…"`; hoặc `toryo task cleanup <id>` |
+| `artifact_tampered` · `artifact_missing` | một file trong `runstore\artifacts\` bị sửa hoặc xoá (hash không khớp bản ghi trong DB); từ M19 cũng là một ảnh trong `runstore\attachments\` bị sửa, xoá, thêm hay thay bằng link | [chung]: khôi phục file nếu có bản sao, rồi `toryo resume <id> --note "…"`; hoặc `toryo task cleanup <id>` |
 | `max_fix_cycles` | hết số vòng sửa chung (gate trượt, review yêu cầu đổi, từ chối ở cổng cuối, vi phạm path policy) | [chung] |
 | `max_gate_retries` · `max_review_rounds` | như trên khi org chart có `limits:` — gate trượt và vi phạm path policy đếm vào cái đầu, review bị từ chối đếm vào cái sau | [chung]; nâng `limits` rồi `task config --reload` **không** làm lại vòng đã dùng |
 | `review_blocked` | reviewer trả `decision: blocked` | [chung]: đọc `REVIEW.md`; `--note` để implementer sửa, hoặc tự xử lý |

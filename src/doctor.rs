@@ -1531,7 +1531,10 @@ pub fn xpp_checks(
 fn finish(r: Report, json: bool) -> Result<i32> {
     let worst = r.0.iter().map(|c| c.level).max().unwrap_or(Level::Ok);
     if json {
-        println!("{}", serde_json::to_string_pretty(&r.0)?);
+        // M19-A2 (AC-2, contract §1.8; the owner's answer 1): an object, so that it can carry
+        // `"contract": 1` — the list of checks of before is `checks`, unchanged
+        let doc = serde_json::json!({ "contract": crate::contract::CONTRACT, "checks": r.0 });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
         for c in &r.0 {
             let tag = match c.level {

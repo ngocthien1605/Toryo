@@ -369,6 +369,17 @@ pub fn transition_recorded(
 /// approvals rows (R44a) — in the caller's transaction. On a refused transition nothing is
 /// written.
 pub fn transition(tx: &Transaction, task_id: &str, e: PipelineEvent) -> Result<Machine> {
+    transition_by(tx, task_id, e, &whoami())
+}
+
+/// [`transition`], with the approver of an approval recorded as `approver` (M19-C2:
+/// `auto (plan_gate)`) instead of the user and host running Toryo.
+pub fn transition_by(
+    tx: &Transaction,
+    task_id: &str,
+    e: PipelineEvent,
+    approver: &str,
+) -> Result<Machine> {
     let t = get_task(tx, task_id)?;
     let before = t.machine.clone();
     let after = before.transition(&e).map_err(|err| {
@@ -406,7 +417,7 @@ pub fn transition(tx: &Transaction, task_id: &str, e: PipelineEvent) -> Result<M
             tx.execute(
                 "UPDATE approvals SET status = ?4, reason = ?5, resolved_at = ?6, approved_by = CASE WHEN ?4 = 'approved' THEN ?7 ELSE NULL END
                  WHERE task_id = ?1 AND gate = ?2 AND occurrence = ?3 AND status = 'open'",
-                params![task_id, old.kind.name(), old.occurrence as i64, status, reason, at, whoami()],
+                params![task_id, old.kind.name(), old.occurrence as i64, status, reason, at, approver],
             )?;
         }
     }

@@ -637,6 +637,7 @@ query_params = { api-version = "2025-04-01-preview" }
             output_schema: None,
             resume_thread: None,
             extra_args: vec![],
+            images: Vec::new(),
         };
         let argv = l.argv().join(" ");
         assert!(argv.contains("-m gpt-5-codex"));

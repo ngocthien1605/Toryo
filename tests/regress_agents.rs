@@ -858,6 +858,7 @@ mod unix {
             label: label.into(),
             env: BTreeMap::new(),
             echo: false,
+            attachments: Vec::new(),
         }
     }
 
@@ -1390,6 +1391,7 @@ mod linux {
             label: "full".into(),
             env: BTreeMap::new(),
             echo: false,
+            attachments: Vec::new(),
         };
         let out = hub
             .turn(

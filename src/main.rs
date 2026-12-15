@@ -53,6 +53,13 @@ pub(crate) struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Cmd {
+    /// The machine interface this Toryo implements (rustshot contract v1): its number, the
+    /// version, the commit and the features.
+    Contract {
+        /// One JSON document on stdout: `{ "contract", "version", "commit", "features" }`
+        #[arg(long)]
+        json: bool,
+    },
     /// Check executables, profiles, secrets, repository config and recorded M0 evidence.
     Doctor {
         #[arg(long)]
@@ -331,6 +338,21 @@ fn run(cli: Cli) -> Result<i32> {
         bail!("--machine-config {}: no such file", p.display());
     }
     match &cli.cmd {
+        Cmd::Contract { json } => {
+            let d = toryo::contract::document();
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&d)?);
+            } else {
+                toryo::outln!(
+                    "contract {} · toryo {} ({}) · features: {}",
+                    toryo::contract::CONTRACT,
+                    env!("CARGO_PKG_VERSION"),
+                    env!("TORYO_COMMIT"),
+                    toryo::contract::FEATURES.join(", ")
+                );
+            }
+            Ok(0)
+        }
         Cmd::Doctor {
             json,
             canaries,
@@ -393,7 +415,9 @@ fn run(cli: Cli) -> Result<i32> {
             if *json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&toryo::config_show::json(&cfg))?
+                    serde_json::to_string_pretty(&toryo::contract::stamp(
+                        toryo::config_show::json(&cfg)
+                    ))?
                 );
             } else {
                 print!("{}", toryo::term::text(&toryo::config_show::text(&cfg)));

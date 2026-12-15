@@ -2,6 +2,7 @@
 //! task lock (M3), the ProjectContextLoader (M4) and the stage runners.
 
 pub mod artifacts;
+pub mod attachments;
 pub mod candidates;
 pub mod checks;
 pub mod cmdline;
@@ -23,6 +24,7 @@ pub mod snapshot;
 pub mod state;
 pub mod store;
 pub mod task;
+pub mod task_check;
 pub mod untrusted;
 pub mod usage_report;
 pub mod verify;

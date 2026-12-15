@@ -487,7 +487,7 @@ impl<'a> Engine<'a> {
             // R35: nothing runs while protected state differs from the baseline in force
             if t.state.is_running() {
                 if let Some(reason) = self.protected_violation(&t, false)? {
-                    self.escalate(protect::REASON, reason)?;
+                    self.escalate(violation_class(&reason), reason)?;
                     continue;
                 }
             }
@@ -497,6 +497,15 @@ impl<'a> Engine<'a> {
                     Flow::Next
                 }
                 St::Planning => self.plan(&t)?,
+                // M19-C2 (AC-13, AC-15): `plan_gate: auto` approves the plan gate itself — also
+                // one a crash or a stop left open. `--yes` keeps its own path (AC-16)
+                St::WaitingPlanApproval
+                    if !self.opts.yes && self.cfg.plan_gate == crate::config::PlanGate::Auto =>
+                {
+                    crash_point("plan_gate:before_auto_approve");
+                    auto_approve_plan(self.store, self.rec, &t)?;
+                    Flow::Next
+                }
                 St::WaitingPlanApproval | St::WaitingFinalApproval => {
                     if !self.opts.yes {
                         return Ok(RunEnd::Waiting(t.state));
@@ -529,7 +538,13 @@ impl<'a> Engine<'a> {
     /// Implementer turn, where tracked protected changes go to the path policy instead.
     /// Changes the task may make (`## Allow protected`, tracked) never count. Returns the
     /// escalation reason.
+    ///
+    /// M19 (AC-10): the task's attachments are frozen state too — re-hashed here, after every
+    /// turn and before every stage; a change is `artifact_tampered` ([`violation_class`]).
     fn protected_violation(&self, t: &TaskRow, only_hard: bool) -> Result<Option<String>> {
+        if let Some(reason) = self.attachments_tampered(t)? {
+            return Ok(Some(reason));
+        }
         let c = protect::check(self.store, t, &self.g, &self.protect)?;
         let bad: Vec<&protect::Change> = c
             .changes
@@ -550,6 +565,16 @@ impl<'a> Engine<'a> {
             &bad,
             c.diff_path.as_deref(),
         )))
+    }
+
+    /// M19 (AC-10): the attachments against their registered manifest — a manifest that no
+    /// longer matches its registered SHA-256 is `artifact_tampered` too.
+    fn attachments_tampered(&self, t: &TaskRow) -> Result<Option<String>> {
+        match super::attachments::manifest_of(self.store, t) {
+            Ok(m) => Ok(super::attachments::tampered(&t.run_store, &t.id, &m)),
+            Err(e) if format!("{e:#}").starts_with("artifact_") => Ok(Some(format!("{e:#}"))),
+            Err(e) => Err(e),
+        }
     }
 
     // ── attempt helpers ──────────────────────────────────────────────────────────────
@@ -574,6 +599,15 @@ impl<'a> Engine<'a> {
             bytes,
             Some(view),
         )
+    }
+
+    /// M19 (AC-7): the absolute paths of the task's attachments, for every agent turn of a
+    /// pipeline stage (the context of the same turn lists them).
+    fn attachment_paths(&self, t: &TaskRow) -> Result<Vec<PathBuf>> {
+        Ok(context::attached(self.store, t)?
+            .into_iter()
+            .map(|a| a.path)
+            .collect())
     }
 
     /// Assemble the attempt's context (§7), store it as `context/<stage>-<attempt>` and
@@ -918,6 +952,16 @@ fn over_budget_reason(t: &TaskRow, reason: String) -> String {
             "`context.budget_kb` in toryo.yaml"
         )
     )
+}
+
+/// M19 (AC-10): the escalation class of a [`Engine::protected_violation`] reason —
+/// `artifact_tampered` for the attachments (and their manifest), else the protected class.
+fn violation_class(reason: &str) -> &'static str {
+    if reason.starts_with("artifact_") {
+        super::state::EscalationClass::ArtifactTampered.as_str()
+    } else {
+        protect::REASON
+    }
 }
 
 /// The class of an engine-made reason: its word before the first `:` (`artifact_tampered: …`).

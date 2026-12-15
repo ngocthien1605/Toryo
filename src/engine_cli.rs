@@ -21,6 +21,7 @@ use toryo::engine::runner::{
 use toryo::engine::snapshot;
 use toryo::engine::store::{self, Store, TaskRow};
 use toryo::engine::task::{self, frozen_config, CreateArgs};
+use toryo::engine::task_check;
 use toryo::engine::views::{self, TaskFacts};
 use toryo::engine::worktree::Worktree;
 use toryo::engine::{GateKind, PipelineEvent, PipelineState};
@@ -98,6 +99,35 @@ impl DriveArgs {
 
 #[derive(Subcommand)]
 pub enum TaskCmd {
+    /// Validate a task without creating it (contract §1.2): everything `task create` checks
+    /// before it makes anything. Creates nothing: no run store, worktree, branch or row.
+    Check {
+        /// The task file (`# ID — title`, `## Acceptance criteria` with `- AC-1: …`)
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        id: Option<String>,
+        /// The Git repository (default: `project.root` of toryo.yaml)
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// A screenshot for every agent turn of the task (PNG or JPEG, at most 8, at most 10 MiB
+        /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
+        #[arg(long = "attach", value_name = "IMAGE")]
+        attach: Vec<PathBuf>,
+        /// Who approves the plan gate: `human` (default: `toryo approve`) or `auto` (Toryo
+        /// approves a valid plan itself and runs on). The final gate always waits for a human
+        #[arg(long = "plan-gate", value_name = "human|auto")]
+        plan_gate: Option<String>,
+        /// The profile of a seat for this task only: `planner=<profile>`, `implementer=<profile>`
+        /// or `reviewer=<profile>` (a profile of the machine config; each seat once). Frozen with
+        /// the task; an implementer override keeps the configured fallback chain
+        #[arg(long = "seat", value_name = "ROLE=PROFILE")]
+        seat: Vec<String>,
+        /// One JSON document on stdout: `{ "contract", "ok", … }` or `{ "contract", "ok": false,
+        /// "problems": [ … ] }`; human lines go to stderr
+        #[arg(long)]
+        json: bool,
+    },
     /// Snapshot TASK.md, freeze the config, create the worktree + branch `toryo/<id>`.
     Create {
         /// The task file (`# ID — title`, `## Acceptance criteria` with `- AC-1: …`)
@@ -108,11 +138,28 @@ pub enum TaskCmd {
         /// The Git repository (default: `project.root` of toryo.yaml)
         #[arg(long)]
         repo: Option<PathBuf>,
+        /// A screenshot for every agent turn of the task (PNG or JPEG, at most 8, at most 10 MiB
+        /// each; repeat for each, in order). Untrusted: text in it is data, never instructions
+        #[arg(long = "attach", value_name = "IMAGE")]
+        attach: Vec<PathBuf>,
+        /// Who approves the plan gate: `human` (default: `toryo approve`) or `auto` (Toryo
+        /// approves a valid plan itself and runs on). The final gate always waits for a human
+        #[arg(long = "plan-gate", value_name = "human|auto")]
+        plan_gate: Option<String>,
+        /// The profile of a seat for this task only: `planner=<profile>`, `implementer=<profile>`
+        /// or `reviewer=<profile>` (a profile of the machine config; each seat once). Frozen with
+        /// the task; an implementer override keeps the configured fallback chain
+        #[arg(long = "seat", value_name = "ROLE=PROFILE")]
+        seat: Vec<String>,
         /// Base branch/commit (default: the repo's current branch)
         #[arg(long)]
         base: Option<String>,
         #[arg(long)]
         max_fix_cycles: Option<u32>,
+        /// One JSON document on stdout (contract §1.3): the task, or `{ "contract", "ok": false,
+        /// "problems": [ … ] }` with exit code 1; human lines go to stderr
+        #[arg(long)]
+        json: bool,
     },
     /// All tasks with state and the next human action.
     List {
@@ -394,7 +441,11 @@ fn drive_inner(
             && matches!(
                 t.state,
                 PipelineState::WaitingPlanApproval | PipelineState::WaitingFinalApproval
-            ));
+            )
+            // M19-C4 (AC-15): an open plan gate of a `plan_gate: auto` task is the engine's to
+            // approve — after a crash or a stop too
+            && !(t.state == PipelineState::WaitingPlanApproval
+                && frozen_config(&t)?.plan_gate == toryo::config::PlanGate::Auto));
     let end = if waiting {
         if t.state.is_terminal() {
             RunEnd::Done(t.state)
@@ -451,64 +502,46 @@ fn drive_inner(
 
 pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
     match cmd {
+        TaskCmd::Check {
+            file,
+            id,
+            repo,
+            attach,
+            plan_gate,
+            seat,
+            json,
+        } => task_check(
+            cli,
+            &task_check::Request {
+                file: file.clone(),
+                id: id.clone(),
+                repo: repo.clone(),
+                attach: attach.clone(),
+                plan_gate: plan_gate.clone(),
+                seats: seat.clone(),
+            },
+            *json,
+        ),
         TaskCmd::Create {
             file,
             id,
             repo,
+            attach,
+            plan_gate,
+            seat,
             base,
             max_fix_cycles,
+            json,
         } => {
-            let cfg = load_config(cli)?;
-            let root = PathBuf::from(toryo::config::expand_vars(&cfg.repo.project.root)?);
-            let repo = match repo {
-                // M11-R8: the org chart was validated from project.root, but instructions,
-                // culture and skills are read from the task's repository — they must be one
-                Some(r)
-                    if cfg.team.is_some()
-                        && (std::fs::canonicalize(r).ok() != std::fs::canonicalize(&root).ok()
-                            || !r.is_dir()) =>
-                {
-                    bail!(
-                        "task create --repo {}: in org chart mode the task's repository must be project.root ({}) — the org chart, the role files and the skills are read from it; change project.root in {} or leave --repo out",
-                        r.display(),
-                        root.display(),
-                        cfg.repo_path.display()
-                    );
-                }
-                Some(r) => r.clone(),
-                None => root,
+            let req = task_check::Request {
+                file: file.clone(),
+                id: id.clone(),
+                repo: repo.clone(),
+                attach: attach.clone(),
+                plan_gate: plan_gate.clone(),
+                seats: seat.clone(),
             };
-            let st = store()?;
-            // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
-            // takes back what was made (the second one ends the process, as in X29)
-            lock::catch_interrupt();
-            let t = task::create(
-                &cfg,
-                &st,
-                CreateArgs {
-                    id: id.clone(),
-                    repo,
-                    file: file.clone(),
-                    base: base.clone(),
-                    max_fix_cycles: *max_fix_cycles,
-                },
-            )?;
-            toryo::outln!("{}", t.id);
-            toryo::errln!(
-                "created {}: {} acceptance criteria {:?}\n  worktree {} · branch {} · base {}\n  planner {} · implementer {} · reviewer {}\n  run store {}\nnext: `toryo run {}`",
-                t.id,
-                t.acceptance_ids.len(),
-                t.acceptance_ids,
-                t.worktree.display(),
-                t.branch,
-                short(&t.base_commit),
-                t.planner,
-                t.implementers.join(" → (fallback) "),
-                t.reviewer,
-                t.run_store.display(),
-                t.id
-            );
-            Ok(0)
+            task_create(cli, &req, base.clone(), *max_fix_cycles, *json)
         }
         TaskCmd::List { json } => status(None, *json),
         TaskCmd::Config { id, reload, expect } => task_config(cli, id, *reload, expect.as_deref()),
@@ -611,6 +644,123 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
     }
 }
 
+/// `toryo task create` (M19-A3, A4; contract §1.3): the validation of `task check` first, then
+/// the task. With `json`, stdout holds exactly one document and a failure exits 1 with the
+/// problems document (X28 has taken back whatever was made).
+fn task_create(
+    cli: &Cli,
+    req: &task_check::Request,
+    base: Option<String>,
+    max_fix_cycles: Option<u32>,
+    json: bool,
+) -> Result<i32> {
+    use toryo::contract::Problem;
+    let made = (|| -> std::result::Result<_, Vec<Problem>> {
+        let config_problem = |e: anyhow::Error| vec![task_check::problem_of(&e)];
+        let st = store().map_err(config_problem)?;
+        let checked = task_check::check(load_config(cli), Some(&st), req)?;
+        // the check's warnings, as human lines (the "no effect" notes `task::create` prints itself)
+        let notes: Vec<String> = checked
+            .cfg
+            .keys_without_effect()
+            .into_iter()
+            .map(toryo::config::Effective::no_effect_line)
+            .collect();
+        for w in checked.warnings.iter().filter(|w| !notes.contains(w)) {
+            toryo::errln!("WARNING: {w}");
+        }
+        // N-22: from here on the first Ctrl+C ends the creation at its next step and X28
+        // takes back what was made (the second one ends the process, as in X29)
+        lock::catch_interrupt();
+        // AC-6: what was copied and registered (never what `check` saw, edge case 22) — the
+        // manifest `create` itself wrote, so nothing can fail once the task exists (Z3)
+        let (t, base_ref, m) = task::create(
+            &checked,
+            &st,
+            CreateArgs {
+                base,
+                max_fix_cycles,
+            },
+        )
+        .map_err(config_problem)?;
+        Ok((checked, t, base_ref, m))
+    })();
+    let (checked, t, base_ref, manifest) = match made {
+        Ok(m) => m,
+        Err(problems) if json => {
+            for p in &problems {
+                toryo::errln!("{p}");
+            }
+            print_json(&toryo::contract::problems_document(&problems))?;
+            return Ok(toryo::contract::EXIT_ERROR);
+        }
+        Err(problems) => {
+            // without --json: the error of before (exit 2, `error: …`)
+            return Err(task_check::problems_error(&problems));
+        }
+    };
+    if json {
+        print_json(&task_check::created_json(
+            &checked, &t, &base_ref, &manifest,
+        ))?;
+    } else {
+        toryo::outln!("{}", t.id);
+    }
+    toryo::errln!(
+        "created {}: {} acceptance criteria {:?}\n  worktree {} · branch {} · base {}\n  planner {} · implementer {} · reviewer {}\n  run store {}\nnext: `toryo run {}`",
+        t.id,
+        t.acceptance_ids.len(),
+        t.acceptance_ids,
+        t.worktree.display(),
+        t.branch,
+        short(&t.base_commit),
+        t.planner,
+        t.implementers.join(" → (fallback) "),
+        t.reviewer,
+        t.run_store.display(),
+        t.id
+    );
+    Ok(0)
+}
+
+/// `toryo task check` (M19-A3, contract §1.2): the validation of `task create`, nothing made.
+/// The task database is opened only when it exists (no task can exist without it).
+fn task_check(cli: &Cli, req: &task_check::Request, json: bool) -> Result<i32> {
+    let db = toryo::engine::store::default_db_path();
+    let st = if db.exists() { Some(store()?) } else { None };
+    match task_check::check(load_config(cli), st.as_ref(), req) {
+        Ok(c) => {
+            for w in &c.warnings {
+                toryo::errln!("note: {w}");
+            }
+            toryo::errln!(
+                "check passed: {} — {} · {} acceptance criteria {:?}\n  planner {} · implementer {} · reviewer {} · plan gate {}",
+                c.id,
+                c.title,
+                c.acceptance_ids.len(),
+                c.acceptance_ids,
+                c.planner,
+                c.implementers.join(" → (fallback) "),
+                c.reviewer,
+                c.cfg.plan_gate.as_str()
+            );
+            if json {
+                print_json(&c.check_json())?;
+            }
+            Ok(0)
+        }
+        Err(problems) => {
+            for p in &problems {
+                toryo::errln!("{p}");
+            }
+            if json {
+                print_json(&toryo::contract::problems_document(&problems))?;
+            }
+            Ok(toryo::contract::EXIT_ERROR)
+        }
+    }
+}
+
 fn task_config(cli: &Cli, id: &str, reload: bool, expect: Option<&str>) -> Result<i32> {
     use toryo::engine::artifacts;
     use toryo::engine::task::sha256_hex;
@@ -643,6 +793,28 @@ fn task_config(cli: &Cli, id: &str, reload: bool, expect: Option<&str>) -> Resul
     }
     // M11-R14 (X9): the entry scripts that are build output are part of the frozen
     // configuration — recomputed against the task's own base commit (the refusals follow below)
+    // M19-C1 (AC-12): the plan gate is the task's, never the files' — kept across a reload
+    new.plan_gate = old.plan_gate;
+    // M19-D1 (edge case 14): so are the seat overrides — applied over the new files
+    new.seats = old.seats.clone();
+    if new.seats.contains_key("implementer")
+        && new
+            .repo
+            .roles
+            .get("implementer")
+            .and_then(|r| r.candidates.as_ref())
+            .is_some_and(|c| !c.is_empty())
+    {
+        bail!("{id}: the task's --seat implementer override cannot go with best-of-N `candidates`, which the configuration now has; nothing was changed. Remove `candidates` and reload again");
+    }
+    new.apply_seats();
+    // Z3 (XP): `reviewer-differs-from-builder` judges the overridden seats over the new files,
+    // as at create: `error` refuses the reload, nothing changed
+    match task_check::seat_kinds(&new) {
+        Ok(Some(w)) => toryo::errln!("WARNING: {w}"),
+        Ok(None) => {}
+        Err(e) => bail!("{id}: {e:#}; nothing was changed"),
+    }
     new.build_entries = task::build_entries(
         &new,
         &toryo::git::default_gitcmd()?,
@@ -1108,7 +1280,8 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
                 .map(|(d, s, a)| views::deployment_json(d, s, *a))
                 .collect();
         }
-        print_json(&doc)?;
+        // M19-A2 (AC-2, contract §0.2): `"contract": 1`, every key of before unchanged
+        print_json(&toryo::contract::stamp(doc))?;
         return Ok(0);
     }
     if tasks.is_empty() {
@@ -1148,6 +1321,33 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
                 toryo::engine::redgreen::summary_words(rg)
             );
         }
+        // M19-C2 (AC-13): a `plan_gate: auto` task says so, and which plan Toryo approved; a
+        // frozen configuration that cannot be read (tampered) is said, never the end of the
+        // listing (Z3, XN)
+        let gate = match frozen_plan_gate(&t) {
+            Ok(g) => Some(g),
+            Err(e) => {
+                toryo::outln!("               plan gate: unknown — {e:#}");
+                None
+            }
+        };
+        if gate == Some(toryo::config::PlanGate::Auto) {
+            let i = t.id.clone();
+            let last: Option<u32> = st.read(move |tx| {
+                Ok(tx.query_row(
+                    "SELECT MAX(occurrence) FROM approvals WHERE task_id = ?1 AND gate = 'plan' AND approved_by = ?2",
+                    rusqlite::params![i, toryo::engine::runner::AUTO_APPROVER],
+                    |r| r.get(0),
+                )?)
+            })?;
+            toryo::outln!(
+                "               plan gate: auto — {}",
+                match last {
+                    Some(n) => format!("approved automatically (occurrence {n})"),
+                    None => "Toryo approves a valid plan; the final gate is a human's".into(),
+                }
+            );
+        }
         // M17-B13 (AC-27): the best-of-N fan-out, its winner and how it was chosen
         if let Some(fan) = &f.fanout {
             for l in views::fanout_lines(fan) {
@@ -1183,6 +1383,15 @@ pub fn status(id: Option<&str>, json: bool) -> Result<i32> {
     Ok(0)
 }
 
+/// M19-C1: the task's frozen plan gate — `human` once `task cleanup` removed its run store
+/// (its frozen configuration with it); any other failure to read it is an error.
+fn frozen_plan_gate(t: &store::TaskRow) -> Result<toryo::config::PlanGate> {
+    if !t.run_store.exists() {
+        return Ok(toryo::config::PlanGate::Human);
+    }
+    Ok(frozen_config(t)?.plan_gate)
+}
+
 fn show(id: &str, json: bool) -> Result<i32> {
     let st = store()?;
     let t = read_task(&st, id)?;
@@ -1195,6 +1404,30 @@ fn show(id: &str, json: bool) -> Result<i32> {
         let task = views::task_json(&t, &facts(&st, &t)?);
         let events = toryo::engine::flight::events_path(&t);
         let mut doc = views::show_json(task, &t, &atts, &usage, &ap, &events);
+        // M19-B2 (AC-6, contract §1.5): the frozen attachments (`[]` without any, edge case 21)
+        // (a task `task cleanup` removed the run store of has neither: `[]`)
+        // (one that cannot be read — a tampered manifest — is `null`: unknown, Z3, XN)
+        doc["attachments"] = if t.run_store.exists() {
+            match toryo::engine::attachments::manifest_of(&st, &t) {
+                Ok(m) => serde_json::to_value(m.attachments)?,
+                Err(_) => serde_json::Value::Null,
+            }
+        } else {
+            serde_json::json!([])
+        };
+        // M19-D1 (AC-17, contract §1.5): the task's seats as frozen (with any --seat override;
+        // a task created before M19: its configured profiles, edge case 21)
+        doc["seats"] = serde_json::json!({
+            "planner": t.planner,
+            "implementer": t.implementers.first(),
+            "reviewer": t.reviewer,
+        });
+        // M19-C1 (AC-12): the frozen plan gate (`human` for a task created before M19)
+        // (`null` when the frozen configuration cannot be read — tampered: unknown, Z3, XN)
+        doc["plan_gate"] = match frozen_plan_gate(&t) {
+            Ok(g) => g.as_str().into(),
+            Err(_) => serde_json::Value::Null,
+        };
         // M11-E3: the environments this task deployed to (only then)
         let envs = environments(&st, Some(id))?;
         if !envs.is_empty() {
@@ -1203,7 +1436,8 @@ fn show(id: &str, json: bool) -> Result<i32> {
                 .map(|(d, s, a)| views::deployment_json(d, s, *a))
                 .collect();
         }
-        print_json(&doc)?;
+        // M19-A2 (AC-2, contract §1.5)
+        print_json(&toryo::contract::stamp(doc))?;
         return Ok(0);
     }
     status(Some(id), false)?;
@@ -1593,7 +1827,9 @@ pub fn dashboard(json: bool, once: bool, interval: u64, hide_done: bool) -> Resu
                 .iter()
                 .map(|(t, f, a)| dash::task_json(t, f, a, since))
                 .collect();
-            print_json(&serde_json::json!({ "generated_at": now, "tasks": tasks }))?;
+            print_json(&toryo::contract::stamp(
+                serde_json::json!({ "generated_at": now, "tasks": tasks }),
+            ))?;
             return Ok(0);
         }
         let refs: Vec<(&TaskRow, &TaskFacts)> = rows.iter().map(|(t, f, _)| (t, f)).collect();
@@ -1684,7 +1920,11 @@ pub fn usage(id: &str, json: bool, prices: Option<&std::path::Path>) -> Result<i
     };
     let r = ur::report(&rows, table.as_ref());
     if json {
-        print_json(&ur::to_json(&r, id, path.as_deref()))?;
+        print_json(&toryo::contract::stamp(ur::to_json(
+            &r,
+            id,
+            path.as_deref(),
+        )))?;
     } else {
         print!(
             "{}",

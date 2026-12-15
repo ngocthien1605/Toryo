@@ -112,7 +112,7 @@ fn the_machine_verify_root_wins_and_doctor_shows_its_origin() {
     );
     let o = command(&env, &["doctor", "--json"], &[]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
-    let root = v
+    let root = v["checks"]
         .as_array()
         .unwrap()
         .iter()

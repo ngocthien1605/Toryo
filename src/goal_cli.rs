@@ -254,6 +254,8 @@ fn split_context(cfg: &Effective, profile: &str, checkout: &Path) -> Result<cont
         budget: (kb as usize) * 1024,
         team,
         template: Some(goal::TEMPLATE),
+        // M19: `goal split` takes no attachments
+        attachments: Vec::new(),
     })?;
     if !a.unreadable.is_empty() {
         bail!(
@@ -394,6 +396,7 @@ fn split(cli: &Cli, s: &Split) -> Result<i32> {
             label: "split".into(),
             env: Default::default(),
             echo: true,
+            attachments: Vec::new(),
         },
         TurnLimits {
             max: Duration::from_secs(60 * t.agent_stage_max_min.unwrap_or(30)),

@@ -63,7 +63,11 @@ fn to_final_gate(env: &Env, id: &str) {
 fn status_and_show_print_one_json_document() {
     let env = setup("codex-openai");
     // no tasks: still one document
-    assert_eq!(json_of(&env, &["status", "--json"]), json!({"tasks": []}));
+    // M19-A2 (AC-2, contract §0.2): the empty document carries `"contract": 1` too
+    assert_eq!(
+        json_of(&env, &["status", "--json"]),
+        json!({"tasks": [], "contract": 1})
+    );
     to_final_gate(&env, "J-1");
 
     let s = json_of(&env, &["status", "--json"]);

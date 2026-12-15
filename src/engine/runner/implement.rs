@@ -166,6 +166,7 @@ impl<'a> Engine<'a> {
                 label: format!("{}-{}", turn.stage, a.attempt),
                 env,
                 echo: true,
+                attachments: self.attachment_paths(t)?,
             },
             self.limits(),
             hooks,
@@ -306,7 +307,7 @@ impl<'a> Engine<'a> {
                     AttemptStatus::Failed,
                     r,
                     AttemptEnd {
-                        error_class: Some(protect::REASON.into()),
+                        error_class: Some(violation_class(&reason).into()),
                         ..Default::default()
                     },
                     Some(Ev::Escalate {

@@ -224,6 +224,11 @@ pub fn describe(e: &EngineEvent) -> String {
             crate::git::short(sha)
         ),
         E::GateOpened { gate, occurrence } => format!("{gate} gate open (occurrence {occurrence})"),
+        E::GateAutoApproved {
+            gate, occurrence, ..
+        } => {
+            format!("{gate} gate approved automatically (occurrence {occurrence})")
+        }
         E::BudgetWarning { used, cap } => format!("budget {used} of {cap} tokens"),
         E::Escalated { reason_class, .. } => format!("escalated: {reason_class}"),
         E::Paused { .. } => "paused".into(),

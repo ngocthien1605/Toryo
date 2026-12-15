@@ -64,6 +64,10 @@ frozen at `task create`; the task id (letters, digits, `_`, `-`, at most 64) is 
 
 ```
 toryo task create --file TASK.md [--id ID] [--repo R] [--base B]    # prints "base: <branch> @ <sha>"
+    [--attach IMG …] [--plan-gate human|auto] [--seat ROLE=PROFILE …] [--json]
+                                          # screenshots, automatic plan gate, per-task seats (M19)
+toryo task check --file TASK.md [same options] [--json]   # validate exactly as create; creates nothing
+toryo contract --json                     # the machine interface's number, version, commit and features
 toryo run ID                              # 🔒 runs until a gate, an escalation, a stop or completion
 toryo run ID ID … [--jobs N]              # 🔒 several tasks at once, each in its own `toryo run <id>` process
 toryo goal split --file GOAL.md --out DIR --prefix P [--max-tasks N] [--profile P] [--base B]
@@ -121,6 +125,27 @@ escaped (no `## Allow protected`, no second `## Acceptance criteria`), and every
 the tasks and their **waves**). No task is created: read the files, then `toryo task create --file DIR\BR-1.md` and
 `toryo run BR-1 BR-3` wave by wave — a task that depends on another is created after that work is merged, so that its
 base holds it (X38).
+
+**Screenshots, the automatic plan gate and per-task seats (M19).** `--attach IMG` (repeat, in order; PNG or JPEG by
+their bytes, at most 8, at most 10 MiB each; no link or reparse point) copies each image to
+`<run store>\attachments\att-<n>.<png|jpg>` and hashes it into a registered `attachments.json`; the original name is
+not kept. Every agent turn of every seat gets them as **untrusted data**: Codex as `--image=<path>` on a fresh `exec`
+(none on `exec resume`), Claude through `--add-dir` of that one folder and the paths in its prompt; `context show`
+lists them. After every turn they are hashed again: any change is `artifact_tampered`. `--plan-gate auto` lets Toryo
+approve a valid plan itself (approver `auto (plan_gate)`, event `gate_auto_approved`) and run on; the **final gate
+always waits for a human**, and `--yes` is unchanged. `--seat implementer=<profile>` (also `planner`, `reviewer`)
+picks a machine-config profile for one task — frozen with it, kept by `task config --reload`; an implementer override
+keeps the configured fallback chain and is refused with best-of-N `candidates`. `task show --json` shows
+`attachments`, `plan_gate` and `seats`.
+
+**The machine interface (rustshot contract v1).** [`docs/contracts/rustshot-v1.md`](docs/contracts/rustshot-v1.md) is
+the frozen interface another program (rustshot) drives Toryo through: `toryo contract --json`, `task check --json`,
+`task create --json`, and `"contract": 1` in every `--json` document (`doctor --json` is an object
+`{"contract":1,"checks":[…]}`). A refusal is a problems document with a class (`task_file`, `task_id`, `task_exists`,
+`attachment`, `seat`, `plan_gate`, `config`). Exit codes: 0 ok, 1 error (from `contract`, `task check`,
+`task create --json`), 2 usage — and a runtime error of every other command, so rustshot treats any non-zero exit
+as a failure (contract §5.1) — 3
+`task_active`.
 
 The repository file is chosen by `--config`, else `./toryo.yaml` — the file in the folder you run `toryo` **in** (the
 current directory, not the repository root) — else `$TORYO_CONFIG`.
@@ -422,5 +447,6 @@ fails); it writes `test-results/summary.md` and exits 0 only when everything pas
   first real task on D365FO**, **§9.1 every escalation class**.
 - `docs/STATUS.md` — where the project stands and the one open list; `docs/DECISIONS.md` — the rules in force.
 - `docs/M0-RUNBOOK.md`, `docs/M0-RESULTS.md`, `docs/M0-FINDINGS.md` — the spike kit and what it measured.
+- `docs/contracts/rustshot-v1.md` — the machine interface (frozen); `docs/M19-NOTES.md` — the M19 record.
 - `docs/M9-NOTES.md`, `docs/M10-NOTES.md`, `docs/M11-NOTES.md`, `docs/M12-NOTES.md` — per-milestone records;
   `docs/REVIEW-2026-10-01.md` and its status — the review whose ids (`H1`, `M13`, …) appear in code comments.

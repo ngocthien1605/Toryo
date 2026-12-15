@@ -55,6 +55,7 @@ impl<'a> Engine<'a> {
                 // (no TEMP/TMP of its own: R46 redirects the implementer's; R23-23 removed an empty
                 // `capture_env` that suggested otherwise)
                 env: BTreeMap::new(),
+                attachments: self.attachment_paths(t)?,
             },
             self.limits(),
             hooks,
@@ -259,8 +260,14 @@ impl<'a> Engine<'a> {
         let wt = Worktree::new(&self.g, &t.worktree);
         let undone = undo_read_only_write(&wt, t, attempt, before)?;
         Ok(match (protected, undone) {
-            (Some(p), Some(u)) => Some((format!("{p}; {u}"), protect::REASON, true, u.pending)),
-            (Some(p), None) => Some((p, protect::REASON, false, false)),
+            (Some(p), Some(u)) => {
+                let class = violation_class(&p);
+                Some((format!("{p}; {u}"), class, true, u.pending))
+            }
+            (Some(p), None) => {
+                let class = violation_class(&p);
+                Some((p, class, false, false))
+            }
             (None, Some(u)) => Some((u.reason, "policy_violation", true, u.pending)),
             (None, None) => None,
         })

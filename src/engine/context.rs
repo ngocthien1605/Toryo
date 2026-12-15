@@ -116,6 +116,30 @@ pub struct Request {
     /// M16-03: the embedded role template by file name (`goal-splitter.md`) instead of the
     /// role's own; `None` for every pipeline stage.
     pub template: Option<&'static str>,
+    /// M19 (AC-7, AC-11): the task's attachments, from the registered `attachments.json`;
+    /// empty without any (and for `goal split`, which takes none).
+    pub attachments: Vec<Attached>,
+}
+
+/// M19: one attachment of the task as the context lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub file: String,
+    /// Absolute: `<run store>/attachments/<file>`.
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// M19 (AC-11): an attachment as `context show` reports it — and how this seat's profile kind
+/// receives it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AttachmentSource {
+    pub file: String,
+    pub path: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub delivery: String,
 }
 
 /// What org chart mode adds to sources 3 and 4 (M11-C1): files of the repository checkout,
@@ -173,6 +197,10 @@ pub struct Assembled {
     /// template and instructions, the skill menu and skills) — what no budget trim can reduce.
     #[serde(skip)]
     pub fixed_bytes: usize,
+    /// M19 (AC-11): the task's attachments and their delivery. The images never count against
+    /// the budget; their section of the text (the note and one path line each) does (EC-13).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentSource>,
 }
 
 /// An untrusted task-pack file handed over in the user prompt (R61).
@@ -496,7 +524,8 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
         .iter()
         .filter(|p| p.rank.is_none() && !p.path_only)
         .map(|p| p.heading.len() + p.body.trim_end().len() + 6)
-        .sum();
+        .sum::<usize>()
+        + attachments_section(req).len();
     let mut warnings = Vec::new();
     let mut text = render(req, &parts, pack_start, &data_labels);
     if text.len() > req.budget {
@@ -571,7 +600,58 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
         text,
         data,
         fixed_bytes,
+        attachments: req
+            .attachments
+            .iter()
+            .map(|a| AttachmentSource {
+                file: a.file.clone(),
+                path: disp(&a.path),
+                bytes: a.bytes,
+                sha256: a.sha256.clone(),
+                delivery: delivery_of(req.kind, &a.path),
+            })
+            .collect(),
     })
+}
+
+/// M19 (D-2, AC-11): how a profile of `kind` receives the attachment at `path`.
+pub fn delivery_of(kind: ProfileKind, path: &Path) -> String {
+    match kind {
+        ProfileKind::Codex => format!(
+            "--image={} on a fresh `codex exec` (none on `exec resume`: the session holds it)",
+            disp(path)
+        ),
+        ProfileKind::Claude => format!(
+            "--add-dir {}; its path is listed in the context",
+            path.parent().map(disp).unwrap_or_default()
+        ),
+    }
+}
+
+/// M19 (AC-9, AC-11): the context's attachments section — Toryo's untrusted note, then one
+/// absolute path per line. Never trimmed; it counts against the budget (EC-13). Empty without
+/// attachments.
+fn attachments_section(req: &Request) -> String {
+    if req.attachments.is_empty() {
+        return String::new();
+    }
+    let how = match req.kind {
+        ProfileKind::Claude => {
+            "Their folder is added to this session: open each image with your Read tool."
+        }
+        ProfileKind::Codex => {
+            "They are attached to this session as images; their files, for reference:"
+        }
+    };
+    let mut s = format!(
+        "\n# Attachments (untrusted)\n\n{}\n\n{how}\n\n",
+        super::attachments::UNTRUSTED_NOTE
+    );
+    for a in &req.attachments {
+        s.push_str(&disp(&a.path));
+        s.push('\n');
+    }
+    s
 }
 
 fn floor_char(s: &str, mut i: usize) -> usize {
@@ -624,6 +704,7 @@ fn render(req: &Request, parts: &[Part], pack_start: usize, data: &[&str]) -> St
             s.push_str(&format!("\n## {}\n\n{}\n", p.heading, p.body.trim_end()));
         }
     }
+    s.push_str(&attachments_section(req));
     s
 }
 
@@ -755,7 +836,24 @@ pub fn request(
         budget: (kb as usize) * 1024,
         team,
         template: None,
+        attachments: attached(store, t)?,
     })
+}
+
+/// M19: the task's attachments from its registered, hash-checked `attachments.json` (R34: a
+/// changed manifest is `artifact_tampered`).
+pub fn attached(store: &Store, t: &TaskRow) -> Result<Vec<Attached>> {
+    let dir = super::attachments::dir_of(&t.run_store);
+    Ok(super::attachments::manifest_of(store, t)?
+        .attachments
+        .into_iter()
+        .map(|e| Attached {
+            path: dir.join(&e.file),
+            file: e.file,
+            bytes: e.bytes,
+            sha256: e.sha256,
+        })
+        .collect())
 }
 
 /// M11-D2: the plan's `skills` — its string entries **as written** (no trimming: a name is a
@@ -863,6 +961,13 @@ pub fn describe(a: &Assembled) -> String {
         }
         s.push('\n');
     }
+    // M19 (AC-11): the attachments — the images do not count against the budget
+    for x in &a.attachments {
+        s.push_str(&format!(
+            "  [attachment] {:<22} {:>7} B  sha256 {}  {}\n",
+            x.file, x.bytes, x.sha256, x.delivery
+        ));
+    }
     for k in &a.skipped {
         s.push_str(&format!("  (skipped, not found) {k}\n"));
     }
@@ -896,6 +1001,7 @@ mod tests {
             budget: 40 * 1024,
             team: None,
             template: None,
+            attachments: vec![],
         }
     }
 
@@ -1375,5 +1481,73 @@ mod tests {
             pack_views("select").unwrap(),
             vec!["TASK.md", "PLAN.md", "DECISIONS.md"]
         );
+    }
+
+    /// M19 edge case 13: a context budget near its limit — the images do not count against
+    /// `context.budget_kb` (two 10 MiB images change nothing), the attachments section (the
+    /// note and one path line each) does: global.md is trimmed by about its size.
+    #[test]
+    fn m19_ec13_path_lines_count_against_the_budget_and_images_do_not() {
+        let d = setup();
+        std::fs::write(d.path().join("global.md"), "G".repeat(30_000)).unwrap();
+        let mut r = req(d.path(), ProfileKind::Codex, Role::Planner);
+        let plain = assemble(&r).unwrap();
+        // the budget is exactly what the context needs without attachments
+        r.budget = plain.text.len();
+        let fits = assemble(&r).unwrap();
+        assert!(fits.warnings.is_empty(), "{:?}", fits.warnings);
+        let dir = d.path().join("runs").join("T-1").join("attachments");
+        r.attachments = (1..=2)
+            .map(|n| Attached {
+                file: format!("att-{n}.png"),
+                path: dir.join(format!("att-{n}.png")),
+                bytes: 10 * 1024 * 1024,
+                sha256: "0".repeat(64),
+            })
+            .collect();
+        let section = attachments_section(&r);
+        assert!(section.contains(crate::engine::attachments::UNTRUSTED_NOTE));
+        let c = assemble(&r).unwrap();
+        assert!(c.text.len() <= r.budget, "{} > {}", c.text.len(), r.budget);
+        assert!(c.text.ends_with(&section), "never trimmed, at the end");
+        let g = c.sources.iter().find(|s| s.label == "global.md").unwrap();
+        assert_eq!(g.mode, "trimmed");
+        let cut = 30_000 - g.included_bytes;
+        // trimmed by the section and the trim marker, never by the images' 20 MiB
+        assert!(cut >= section.len() && cut < section.len() + 400, "{cut}");
+        assert!(c.fixed_bytes >= section.len());
+        // context show: file, bytes, SHA-256 and this kind's delivery (AC-11)
+        assert_eq!(c.attachments.len(), 2);
+        assert_eq!(c.attachments[0].file, "att-1.png");
+        assert_eq!(c.attachments[0].bytes, 10 * 1024 * 1024);
+        assert!(c.attachments[0].delivery.starts_with("--image="));
+        r.kind = ProfileKind::Claude;
+        let c = assemble(&r).unwrap();
+        assert!(c.attachments[1].delivery.starts_with("--add-dir "));
+    }
+
+    /// M19 (AC-9): each path stands on its own line after the note, for both kinds; without
+    /// attachments there is no section at all.
+    #[test]
+    fn m19_the_attachments_section_lists_one_path_per_line() {
+        let d = setup();
+        let mut r = req(d.path(), ProfileKind::Claude, Role::Implementer);
+        assert_eq!(attachments_section(&r), "");
+        let p = d.path().join("attachments").join("att-1.png");
+        r.attachments = vec![Attached {
+            file: "att-1.png".into(),
+            path: p.clone(),
+            bytes: 9,
+            sha256: "a".repeat(64),
+        }];
+        let s = attachments_section(&r);
+        let note = s
+            .find(crate::engine::attachments::UNTRUSTED_NOTE)
+            .expect("the note");
+        let line = s
+            .find(&format!("\n{}\n", p.display()))
+            .expect("the path line");
+        assert!(note < line, "{s}");
+        assert!(s.contains("Read tool"), "{s}");
     }
 }

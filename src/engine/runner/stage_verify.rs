@@ -218,7 +218,7 @@ impl<'a> Engine<'a> {
         }
         // R35: the verify run must not have touched protected state
         if let Some(reason) = self.protected_violation(t, false)? {
-            self.escalate_attempt(&a, protect::REASON.into(), reason)?;
+            self.escalate_attempt(&a, violation_class(&reason).into(), reason)?;
             return Ok(Flow::Next);
         }
         let (status, feedback, event) = match failure {
