@@ -364,7 +364,8 @@ Review fixes, round 3 (`M10-review-fixes-3.md`):
   reported once on stderr, the run goes on. The script's own failure is not reported (fire and forget) —
   `notify-test` is the check.
 - **`toryo notify-test [--dry-run]`** (hidden): shows a sample toast and waits for the script (exit 0 /
-  1; 124 → stopped after 10 s). `--dry-run` builds the toast (WinRT types, XML, `ToastNotification`)
+  1, script code 124 on timeout). Live toasts have a 10 s limit. `--dry-run` allows 30 s for cold
+  PowerShell startup, builds the toast (WinRT types, XML, `ToastNotification`)
   and exits before `Show`. Run once here on 2026-09-30: both exit 0.
 - **Test hook** `TORYO_TEST_TOAST_LOG=<file>`: the system toaster appends each toast there as a JSON line
   instead of showing it (end-to-end tests without toasts on the desktop).

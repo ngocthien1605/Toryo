@@ -26,8 +26,18 @@ use crate::engine::state::PipelineState as St;
 /// The body is shortened to this many characters.
 pub const BODY_MAX: usize = 200;
 
-/// How long a toast process may run before it is killed.
+/// How long a live toast process may run before it is killed.
 pub const TOAST_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Cold PowerShell and WinRT startup can exceed 10 s on busy Windows runners.
+// Allow extra time for diagnostics without delaying normal task shutdown.
+fn script_timeout(dry_run: bool) -> Duration {
+    if dry_run {
+        Duration::from_secs(30)
+    } else {
+        TOAST_TIMEOUT
+    }
+}
 
 /// The environment variables the toast script reads.
 pub const ENV_TITLE: &str = "TORYO_TOAST_TITLE";
@@ -220,7 +230,10 @@ pub fn test_message(code: i32, dry_run: bool) -> String {
         (0, false) => "a toast was shown: \"toryo — notify-test\" (if you see none, check Focus assist / Do not disturb)".into(),
         (0, true) => "the toast was built (dry run: not shown)".into(),
         (EXIT_DISABLED, _) => "notifications are disabled for Windows PowerShell (Settings → System → Notifications) — toryo's toasts use its identity".into(),
-        (124, _) => "the toast script did not finish in 10 s and was stopped".into(),
+        (124, _) => format!(
+            "the toast script did not finish in {} s and was stopped",
+            script_timeout(dry_run).as_secs()
+        ),
         (c, _) => format!(
             "the toast script failed (exit {c}) — e.g. Constrained Language Mode (AppLocker/WDAC)"
         ),
@@ -355,13 +368,13 @@ impl Toaster for SystemToaster {
     }
 }
 
-/// Run the toast script for `t` and wait for it, up to [`TOAST_TIMEOUT`]: its exit code (`124`
+/// Run the toast script for `t` and wait for it, up to 10 s (30 s for dry runs): its exit code (`124`
 /// when it was stopped). `dry_run`: build the toast, do not show it. An error off Windows.
 pub fn run_script(t: &Toast, dry_run: bool) -> Result<i32> {
     #[cfg(windows)]
     {
         let p = spawn(t, dry_run)?;
-        Ok(settle(&p, Instant::now() + TOAST_TIMEOUT).map_or(124, |c| c as i32))
+        Ok(settle(&p, Instant::now() + script_timeout(dry_run)).map_or(124, |c| c as i32))
     }
     #[cfg(not(windows))]
     {
@@ -669,6 +682,13 @@ mod tests {
             "no guess at the cause: {other}"
         );
         assert!(test_message(0, true).contains("the toast was built"));
+    }
+
+    #[test]
+    fn only_dry_runs_get_extra_startup_time() {
+        assert_eq!(script_timeout(false), Duration::from_secs(10));
+        assert_eq!(script_timeout(true), Duration::from_secs(30));
+        assert!(test_message(124, true).contains("30 s"));
         assert!(test_message(124, false).contains("10 s"));
     }
 
