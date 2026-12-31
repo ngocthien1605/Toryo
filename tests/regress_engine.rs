@@ -1229,7 +1229,7 @@ fn m13_06_a_link_left_by_the_read_only_role_is_removed_not_followed() {
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("precious.txt"), "the owner's\n").unwrap();
     let link = w.join("peek");
-    link_folder(&link, &outside);
+    dir_link::create(&link, &outside).unwrap();
     let s3 = script(
         &env,
         "h7.json",
@@ -1254,23 +1254,6 @@ fn m13_06_a_link_left_by_the_read_only_role_is_removed_not_followed() {
     );
 }
 
-/// A link `link` to the folder `to`: a junction on Windows (needs no privilege), a symlink
-/// elsewhere.
-fn link_folder(link: &std::path::Path, to: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        let o = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(link)
-            .arg(to)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(to, link).unwrap();
-}
-
 /// AC-3, the other half (review of M13-01…06): the role deletes the tracked folder `src` and
 /// leaves a link of that name to a folder outside. Was: every path behind the link was left out
 /// of the put-back and nothing looked again once the link was gone — the tracked file stayed
@@ -1288,7 +1271,7 @@ fn m13_06_a_tracked_folder_replaced_by_a_link_is_put_back() {
     let text = |p: &std::path::Path| std::fs::read_to_string(p).unwrap().replace('\r', "");
     let content = text(&tracked);
     std::fs::remove_dir_all(w.join("src")).unwrap();
-    link_folder(&w.join("src"), &outside);
+    dir_link::create(&w.join("src"), &outside).unwrap();
     let s3 = script(
         &env,
         "h8.json",

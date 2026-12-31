@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use toryo::engine::store::{self, Store};
 
+pub mod dir_link;
+
 /// M17: the red-green and best-of-N fixtures.
 pub mod m17;
 

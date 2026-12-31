@@ -172,12 +172,14 @@ fn t2_the_worktree_git_pointer_is_protected_state() {
     std::fs::write(copy.join("HEAD"), "ref: refs/heads/toryo/T-1\n").unwrap();
     std::fs::copy(repo.join(".git/worktrees/wt/index"), copy.join("index")).unwrap();
     std::fs::write(wt.join(".git"), format!("gitdir: {}\n", copy.display())).unwrap();
+    // Git may expand an 8.3 temp path and use forward slashes on Windows.
+    let common_dir = sh(
+        &wt,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    );
     assert_eq!(
-        PathBuf::from(sh(
-            &wt,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
-        )),
-        copy,
+        std::fs::canonicalize(common_dir).unwrap(),
+        std::fs::canonicalize(&copy).unwrap(),
         "Git now reads the copy"
     );
     // … and the real Git directory gets a hook that the owner's next `git checkout` runs
