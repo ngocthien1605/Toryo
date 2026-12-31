@@ -942,11 +942,10 @@ fn skill_unavailable_reason(t: &TaskRow, stage: &str, profile: &str, missing: &[
     )
 }
 
-/// M12-10: the `context_unreadable` reason — each file that is not UTF-8, by name, and the way
-/// out (the file is read from the repository checkout, so nothing is frozen with the task).
+/// Name each refused source and explain how to retry after fixing it.
 fn context_unreadable_reason(t: &TaskRow, stage: &str, profile: &str, files: &[String]) -> String {
     format!(
-        "{}: the {stage} turn ({profile}) was not started — {}; saved as UTF-8 on the machine: `toryo resume {}`",
+        "{}: the {stage} turn ({profile}) was not started — {}. Fix the listed context files and run `toryo resume {}`",
         context::CONTEXT_UNREADABLE,
         files.join("; "),
         t.id

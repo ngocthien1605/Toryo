@@ -760,7 +760,7 @@ pub fn problems(cfg: &Effective, root: &Path, machine: &str) -> Vec<String> {
     // M11-R8: the machine's `skills_dir` holds trusted text — absolute, out of the agents' reach
     if let Some(sd) = &team.skill_roots.machine {
         let key = format!("{machine}: skills_dir");
-        match crate::config::expand_vars(sd) {
+        match crate::config::expand_machine_vars(sd) {
             Err(e) => out.push(format!("{key}: {e:#} — set it, or write the path out")),
             Ok(p) if !Path::new(&p).is_absolute() => out.push(format!(
                 "{key}: `{sd}` must be an absolute path (it is the machine's shared skills folder)"

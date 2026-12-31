@@ -1402,7 +1402,7 @@ fn m17_ec16_a_red_green_gate_keeps_its_place_before_an_environment_gate() {
     std::fs::write(
         &env.machine,
         format!(
-            "{MACHINE_PROFILES}{MACHINE_FLOOR}environment_gates:\n  deploy: {{ program: git, args: [--version], lock: m17-env }}\n"
+            "{MACHINE_PROFILES}{MACHINE_FLOOR}environment_gates:\n  deploy: {{ program: git, args: [--version], lock: m17-env, confirm: never }}\n"
         ),
     )
     .unwrap();

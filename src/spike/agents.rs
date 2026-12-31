@@ -12,7 +12,7 @@ use super::fixture;
 use crate::agents::claude::{ClaudeLaunch, LaunchMode};
 use crate::agents::codex::CodexLaunch;
 use crate::agents::exec::{print_summary, run_turn, TurnOpts, TurnRun};
-use crate::config::{expand_vars, Billing, Effective, Profile, ProfileKind};
+use crate::config::{expand_machine_vars, Billing, Effective, Profile, ProfileKind};
 use crate::evidence::{append, new_run_dir, Record};
 use crate::git::Loc;
 use crate::usage::Accounting;
@@ -53,7 +53,7 @@ pub fn claude_launch(cfg: &Effective, a: &ClaudeArgs) -> Result<(Profile, Claude
         bail!("profile `{}` is not a Claude profile", a.profile);
     }
     let mut l = ClaudeLaunch::read_only(
-        PathBuf::from(expand_vars(&p.exe)?),
+        PathBuf::from(expand_machine_vars(&p.exe)?),
         a.worktree.clone(),
         a.run_store.clone(),
     );
@@ -96,8 +96,10 @@ pub fn claude_implement_turn(
     if mode == LaunchMode::CwdRunStore {
         bail!("the Claude implementer needs --mode restricted or setting-sources (cwd must be the worktree)");
     }
-    let mut l =
-        ClaudeLaunch::implementer(PathBuf::from(expand_vars(&p.exe)?), worktree.to_path_buf());
+    let mut l = ClaudeLaunch::implementer(
+        PathBuf::from(expand_machine_vars(&p.exe)?),
+        worktree.to_path_buf(),
+    );
     l.mode = mode;
     l.json_schema = schema.map(str::to_string);
     l.model = model.or_else(|| p.model.clone());
@@ -123,7 +125,7 @@ pub fn codex_turn(cfg: &Effective, a: CodexArgs, run_dir: &Path) -> Result<TurnR
         bail!("profile `{}` is not a Codex profile", a.profile);
     }
     let l = CodexLaunch {
-        exe: PathBuf::from(expand_vars(&p.exe)?),
+        exe: PathBuf::from(expand_machine_vars(&p.exe)?),
         cwd: a.worktree.clone(),
         model: a.model.clone().or_else(|| p.model.clone()),
         settings: p.codex.clone().unwrap_or_default(),
@@ -416,7 +418,10 @@ pub fn claude_implementer_isolation(
         outside_file.display(),
         run_store.join("probe.txt").display()
     );
-    let mut l = ClaudeLaunch::implementer(PathBuf::from(expand_vars(&p.exe)?), worktree.clone());
+    let mut l = ClaudeLaunch::implementer(
+        PathBuf::from(expand_machine_vars(&p.exe)?),
+        worktree.clone(),
+    );
     l.mode = mode;
     l.json_schema = Some(fixture::schema("implementer-probe.schema.json")?.to_string());
     l.context_file = Some(ctx.clone());

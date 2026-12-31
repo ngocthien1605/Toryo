@@ -1061,6 +1061,7 @@ commands:
             (g.program.as_str(), g.lock.as_str()),
             ("powershell", "d365-env")
         );
+        assert_eq!(g.confirm, Confirm::Always);
         assert!(g.secret_env.contains_key("D365_SYNC_SECRET"));
         assert_eq!(m.verify.min_boundary.as_deref(), Some("low_integrity"));
     }
@@ -1276,8 +1277,7 @@ commands:
         );
     }
 
-    /// M12-07 (X17): `confirm` is `never`, `first` or `always`; `never` is the default and is
-    /// left out of the frozen configuration, so an existing configuration keeps its hash.
+    /// Missing modes require confirmation for each checkpoint. Freeze explicit opt-outs too.
     #[test]
     fn the_confirm_key_of_an_environment_gate() {
         let gate = |extra: &str| {
@@ -1295,19 +1295,16 @@ commands:
             ("never", Confirm::Never),
         ] {
             let m = load(&gate(&format!("    confirm: {word}\n"))).unwrap();
-            assert_eq!(m.environment_gates["dbsync"].confirm, want);
+            let gate = &m.environment_gates["dbsync"];
+            assert_eq!(gate.confirm, want);
+            let frozen = serde_json::to_value(gate).unwrap();
+            assert_eq!(frozen["confirm"], word);
+            assert_eq!(serde_json::from_value::<EnvGate>(frozen).unwrap(), *gate);
         }
         let none = load(&gate("")).unwrap();
-        let g = &none.environment_gates["dbsync"];
-        assert_eq!(g.confirm, Confirm::Never);
-        assert!(
-            !serde_json::to_string(g).unwrap().contains("confirm"),
-            "never is not frozen: the digest of an existing configuration stays"
-        );
-        let first = load(&gate("    confirm: first\n")).unwrap();
-        assert!(serde_json::to_string(&first.environment_gates["dbsync"])
-            .unwrap()
-            .contains("\"confirm\":\"first\""));
+        assert_eq!(none.environment_gates["dbsync"].confirm, Confirm::Always);
+        let legacy: EnvGate = serde_json::from_str(r#"{"program":"sync","lock":"db"}"#).unwrap();
+        assert_eq!(legacy.confirm, Confirm::Always);
         let err = format!("{:#}", load(&gate("    confirm: sometimes\n")).unwrap_err());
         assert!(err.contains("sometimes") && err.contains("first"), "{err}");
     }
@@ -1439,15 +1436,38 @@ commands:
         }
     }
 
+    #[test]
+    fn repo_expansion_allows_only_directory_variables() {
+        for name in [
+            "SECRET_VAR",
+            "TORYO_API_TOKEN",
+            "PATH",
+            "CARGO_MANIFEST_DIR",
+        ] {
+            let err = expand_vars(&format!("%USERPROFILE%/%{name}%")).unwrap_err();
+            assert!(err
+                .to_string()
+                .contains(&format!("%{name}% is not allowed")));
+        }
+        assert_eq!(
+            expand_vars("%USERPROFILE%/work").unwrap(),
+            expand_machine_vars("%USERPROFILE%/work").unwrap()
+        );
+        assert_eq!(
+            expand_machine_vars("%CARGO_MANIFEST_DIR%").unwrap(),
+            env!("CARGO_MANIFEST_DIR")
+        );
+    }
+
     /// EC-28: `%ProgramFiles(x86)%`-style names expand; unknown ones stay an error.
     #[test]
     fn expand_vars_takes_parenthesised_names() {
         std::env::set_var("TORYO_TEST_DIR(x86)", "C:\\PF86");
         assert_eq!(
-            expand_vars("%TORYO_TEST_DIR(x86)%\\Git\\bin\\git.exe").unwrap(),
+            expand_machine_vars("%TORYO_TEST_DIR(x86)%\\Git\\bin\\git.exe").unwrap(),
             "C:\\PF86\\Git\\bin\\git.exe"
         );
-        let e = expand_vars("%TORYO_TEST_UNSET(x86)%\\x").unwrap_err();
+        let e = expand_machine_vars("%TORYO_TEST_UNSET(x86)%\\x").unwrap_err();
         assert!(
             format!("{e:#}").contains("%TORYO_TEST_UNSET(x86)% is not set"),
             "{e:#}"

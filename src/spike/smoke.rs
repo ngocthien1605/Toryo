@@ -18,7 +18,7 @@ use super::fixture;
 use super::render;
 use crate::agents::claude::LaunchMode;
 use crate::agents::exec::{print_summary, TurnOpts, TurnRun};
-use crate::config::{expand_vars, Effective};
+use crate::config::{expand_machine_vars, Effective};
 use crate::evidence::{append, new_run_dir, Record};
 use crate::git::Loc;
 use crate::process::env::build_env;
@@ -510,7 +510,7 @@ fn finish(root: &Path, steps: Vec<Step>, extra: Value) -> Result<bool> {
 pub fn preflight(cfg: &Effective, profiles: &[&str]) -> Result<()> {
     for p in profiles {
         let prof = cfg.profile(p)?;
-        let exe = PathBuf::from(expand_vars(&prof.exe)?);
+        let exe = PathBuf::from(expand_machine_vars(&prof.exe)?);
         if !exe.is_file() {
             bail!("profile `{p}`: exe not found: {}", exe.display());
         }

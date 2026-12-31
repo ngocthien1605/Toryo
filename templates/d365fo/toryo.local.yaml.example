@@ -110,7 +110,7 @@ verify:
 #     program: powershell                   # Windows PowerShell 5.1; pwsh for 7
 #     args: [-NoProfile, -NonInteractive, -File, 'C:\toryo-gates\dbsync.ps1']   # TODO(owner) 10 — outside every repository
 #     lock: d365-env
-#     confirm: first                        # stop and ask before the first deploy of each task
+#     confirm: always                       # default, approve each checkpoint before deployment
 #     # env:    { D365_PACKAGES: 'K:\AosService\PackagesLocalDirectory' }
 #     # secret_env: { D365_SYNC_SECRET: 'credman:toryo/d365-sync' }
 

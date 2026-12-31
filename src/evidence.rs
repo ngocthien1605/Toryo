@@ -11,7 +11,7 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::{data_dir, expand_vars, Effective, Profile, ProfileKind};
+use crate::config::{data_dir, expand_machine_vars, Effective, Profile, ProfileKind};
 use crate::process::env::build_env;
 use crate::process::redact::Redactions;
 use crate::process::{spawn, Boundary, Chunk, SpawnSpec, WaitOptions};
@@ -179,7 +179,7 @@ pub fn run_version(
 
 /// The profile's CLI version (`x.y.z`), from `--version` with the profile's plain env.
 pub fn profile_version(p: &Profile) -> Option<String> {
-    let exe = PathBuf::from(expand_vars(&p.exe).ok()?);
+    let exe = PathBuf::from(expand_machine_vars(&p.exe).ok()?);
     let env = build_env(std::env::vars(), &p.env, &BTreeMap::new());
     parse_version(&run_version(&exe, env, &profile_redactions(p)).ok()?)
 }

@@ -1015,9 +1015,9 @@ trượt đầu tiên; exit code quyết định; mọi gate có `TORYO_TASK`, `
   commit mà môi trường sắp nhận; `toryo status` luôn cho biết môi trường đang chạy code nào:
   `environment    d365-env holds BR-001 @ 1a2b3c4d5e6f (not approved yet)`. Huỷ task hay `task cleanup` **không**
   xoá dòng này (môi trường vẫn đang chạy code đó).
-  **Hỏi trước khi deploy (M12-07, X17).** Gate môi trường deploy commit của agent **trước khi reviewer và trước khi
-  có người đọc nó**. Muốn được hỏi trước: khoá machine config `environment_gates.<tên>.confirm: never | first |
-  always` (mặc định `never`: như cũ) — `first` một lần cho mỗi task, `always` một lần cho mỗi commit checkpoint. Câu
+  **Hỏi trước khi deploy (M12-07, X17).** Gate môi trường deploy commit của agent **trước review và trước khi
+  duyệt cuối**. Khoá `environment_gates.<tên>.confirm` trong machine config mặc định là `always`. Toryo hỏi trước
+  khi deploy hoặc đồng bộ cơ sở dữ liệu cho mỗi commit checkpoint. Đặt `never` để tắt bước xác nhận. Câu
   hỏi là một lần dừng do máy **trước khi bất kỳ gate nào chạy** (`environment_gate_confirm`): lý do ghi gate, lock,
   commit, 20 dòng đầu của `git diff --stat <base>..<commit>` và lệnh; `toryo resume ID` thường là "đồng ý" (không tốn
   vòng sửa); `--yes` không bao giờ xác nhận một lần deploy (`resume ID --yes` bị từ chối; `resume` không có id bỏ qua
@@ -1085,7 +1085,7 @@ environment_gates:
     program: powershell
     args: [-NoProfile, -NonInteractive, -File, 'C:\toryo-gates\dbsync.ps1']   # NGOÀI repo/worktree/verify root
     lock: d365-env
-    confirm: first                         # hỏi trước lần deploy đầu của mỗi task
+    confirm: always                        # mặc định, hỏi trước mỗi commit checkpoint
 ```
 
 Script của gate môi trường phải theo **hợp đồng script** (đầy đủ trong `templates\toryo.local.yaml.example` và đầu file
@@ -1662,18 +1662,18 @@ trước (task chạy theo cấu hình đã đóng băng); đừng `toryo task c
 #### Tuỳ chọn: để Toryo deploy luôn (gate môi trường `dbsync`)
 
 Mặc định **tắt**. Gate môi trường chạy script của anh, với **quyền đầy đủ của anh**, ở **mỗi lần verify** (cả sau mỗi vòng
-sửa), **trước review và trước khi anh đọc code** — tức là deploy mã do agent viết mà chưa ai xem. Chỉ bật khi anh thật sự
+sửa), **trước review và trước duyệt cuối**. Hãy xem code trước khi xác nhận deploy. Chỉ bật khi anh thật sự
 cần reviewer hoặc chính anh kiểm tra trên môi trường trước khi duyệt.
 
 1. `.toryo\toryo-orgchart.yaml`: bỏ comment khối `dbsync` dưới `gates:`; role file của implementer:
    `before_handoff: [build, dbsync]`. Commit.
-2. Machine config: bỏ comment `environment_gates.dbsync`, đặt `confirm: first`, trỏ `args` tới script **ngoài mọi repo**
+2. Machine config: bỏ comment `environment_gates.dbsync`, giữ mặc định `confirm: always`, trỏ `args` tới script **ngoài mọi repo**
    (vd. `C:\toryo-gates\dbsync.ps1`, copy từ `templates\d365fo\machine\dbsync.ps1.example` — bản mẫu chỉ in; lệnh deploy và
    sync thật là của anh, và trên UDE chưa có lệnh nào được chạy thử với Toryo). Cần quyền admin để deploy → nâng quyền
    **bên trong** script. Hợp đồng script: mục 5.9.
 3. `toryo config show` và `toryo doctor` in gate, lock và `confirm`.
 
-Khi chạy: sau gate `build`, **trước khi deploy lần đầu của task**, Toryo dừng (`environment_gate_confirm`) và in gate, lock,
+Với mỗi checkpoint mới, **trước khi chạy các gate**, Toryo dừng (`environment_gate_confirm`) và in gate, lock,
 commit, 20 dòng đầu của `git diff --stat` và lệnh. Xem bản checkpoint (`git -C <worktree> show --stat <sha>`), rồi
 **`toryo resume SJP-1234`** là "đồng ý" (không bao giờ `--yes`); không đồng ý: `toryo resume SJP-1234 --note "…"` (một vòng
 sửa) hoặc `toryo task cleanup SJP-1234`. `toryo status` ghi lock nào đang chứa commit nào
@@ -1747,8 +1747,8 @@ Một cách nói thẳng, để anh không hiểu nhầm "Low integrity" thành 
   `build-model.ps1` nên nằm trong một file, hoặc anh liệt kê các file phụ trong `policy.protected_paths` và `never:` của role.
 - Lệnh của một **gate môi trường** chỉ đến từ machine config; nó đọc một bản xuất **byte-exact** của commit checkpoint (không phải
   checkout mà check gate đã chạm). Việc này bảo vệ script của anh: đó là hợp đồng, không phải ranh giới.
-- Thứ được deploy **vẫn do agent viết** và chạy trong môi trường **trước review và trước duyệt cuối**, trừ khi anh đặt
-  `confirm: first` (hoặc `always`) — khi đó Toryo hỏi trước khi deploy.
+- Thứ được deploy **vẫn do agent viết** và chạy trong môi trường **trước review và trước duyệt cuối**.
+  Mặc định `confirm: always` yêu cầu anh xác nhận từng commit checkpoint trước khi deploy.
 - **40 dòng cuối output của gate được gửi cho nhà cung cấp mô hình** (làm phản hồi cho implementer), và chỉ giá trị `secret_env`
   bị che. Đừng in connection string, key hay token; toàn bộ output nằm ở `<run store>\gate-logs\`.
 - Chữ do agent, nhà cung cấp hay gate viết ra **màn hình của anh** là chữ "trơ": chuỗi escape bị bỏ, ký tự về đầu dòng (`\r`)
@@ -1786,7 +1786,7 @@ Có sáu dạng `next:` cho một task `Escalated`; cột "gõ gì" nói dạng 
 | `environment_gate_confirm` | `confirm: first/always` — Toryo hỏi **trước khi deploy** (xem commit, gate, lock, `git diff --stat`, lệnh trong lý do); không tốn vòng sửa | [xác nhận]: **`toryo resume <id>` trơn là "đồng ý"**; `--yes` không bao giờ đồng ý (`resume <id> --yes` bị từ chối; `resume` không id bỏ qua task này). **Không đồng ý:** `toryo resume <id> --note "…"` (implementer nhận ghi chú của bạn; tốn một vòng sửa) hoặc `toryo task cleanup <id>` (bỏ task) |
 | `skill_unavailable` | skill cần cho lượt này không tìm thấy (lý do nêu cả hai đường dẫn đã tìm), hoặc `SKILL.md` không phải UTF-8 — chưa chạy lượt nào, không tốn token | [máy]: đặt skill lại / lưu UTF-8 → `toryo resume`; đổi `skills` trong role file / `skills_dir` → `task config --reload` |
 | `context_over_budget` | ngữ cảnh kèm skill vẫn quá `context.budget_kb.<role>` (skill, TASK.md, PLAN.md không bao giờ bị cắt) | [máy]: chọn ít skill hơn hoặc nâng `context.budget_kb.<role>` → `task config --reload` → `toryo resume` |
-| `context_unreadable` | một file ngữ cảnh (global, `AGENTS.md`/`CLAUDE.md`, `.toryo\context\*.md`, culture, instructions, file của task pack) **không phải UTF-8** (UTF-16 hoặc code page), hoặc **có mà không đọc được** (bị từ chối quyền, đang bị khoá, là một thư mục trùng tên — X45; trước đây bị coi là "không có" và lượt chạy thiếu quy tắc của anh) — lý do nêu tên file; không tốn lượt. Chỉ file thật sự không tồn tại mới được bỏ qua | [máy]: lưu file thành UTF-8 / sửa quyền, đóng chương trình đang giữ file → `toryo resume` |
+| `context_unreadable` | một file ngữ cảnh (global, `AGENTS.md`/`CLAUDE.md`, `.toryo\context\*.md`, culture, instructions, file của task pack) **không phải UTF-8** (UTF-16 hoặc code page), hoặc nằm ngoài repo do đường dẫn hay liên kết của repo trỏ ra ngoài, hoặc **có mà không đọc được** (bị từ chối quyền, đang bị khoá, là một thư mục trùng tên — X45; trước đây bị coi là "không có" và lượt chạy thiếu quy tắc của anh) — lý do nêu tên file; không tốn lượt. Chỉ file thật sự không tồn tại mới được bỏ qua | [máy]: sửa đường dẫn trong repo, lưu file thành UTF-8 / sửa quyền, đóng chương trình đang giữ file → `toryo resume` |
 | `xpp_toolchain_unavailable` | `tool: xpp` không dùng được: thiếu MSBuild hoặc một gói NuGet CI/CD | [máy]: cài/khai báo `toolchains.xpp` → `toryo resume` (sửa file config → `task config --reload`) |
 | `verify_boundary_unavailable` | không lập được ranh giới Low integrity: `verify_root` không gán được Low label (thiếu `WRITE_OWNER`), hoặc `verify_root` nằm trong cây thư mục mà tiến trình Low ghi được (ví dụ dưới `AppData\LocalLow`). Toryo không tự hạ xuống chạy không cách ly; `toryo doctor` nêu nguyên nhân | [máy]: để `verify.verify_root` mặc định `%LOCALAPPDATA%\toryo-verify` → `task config --reload` → `toryo resume` |
 | `candidate_unavailable` | best-of-N (§5.11): (a) thư mục `<worktrees_root>\<ID>.c<k>` hoặc nhánh `toryo-candidate/<ID>/c<k>` **đã có sẵn** mà Toryo không ghi nhận — lý do nêu tên từng cái; Toryo **không bao giờ xoá** thứ nó không tạo; (b) bản thắng **không nhận bàn giao được**: worktree của task bẩn, HEAD không ở `toryo/<ID>` hoặc không ở commit gốc, hoặc đang dở một thao tác Git — không nhánh nào bị di chuyển | [máy]: (a) tự xoá (`git worktree remove …`, `git branch -D …` trong repo) → `toryo resume`; (b) đưa worktree về sạch, ở commit gốc, trên `toryo/<ID>` (`git -C <worktree> checkout toryo/<ID>`) → `toryo resume` trơn (thử nhận bàn giao lại; `--note` sẽ mở một vòng sửa trên commit gốc và **mất** bản thắng) |

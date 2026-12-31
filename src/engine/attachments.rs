@@ -101,7 +101,7 @@ const ELOOP: i32 = -1;
 /// Open `path` for reading without following a final symbolic link: `O_NOFOLLOW` (and
 /// `O_NONBLOCK`, so a pipe never blocks the open) on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` on
 /// Windows, so the handle is the reparse point itself and [`is_link`] sees it.
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(super) fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut o = std::fs::OpenOptions::new();
     o.read(true);
     #[cfg(unix)]

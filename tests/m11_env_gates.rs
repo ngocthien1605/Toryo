@@ -40,7 +40,7 @@ fn machine_gate(env: &Env, name: &str, lock: &str, ps1: &str, sh: &str, extra: &
         std::fs::write(&f, sh).unwrap();
         ("sh".to_string(), format!("['{}']", fwd(&f)))
     };
-    format!("  {name}:\n    program: {program}\n    args: {args}\n    lock: {lock}\n{extra}")
+    format!("  {name}:\n    program: {program}\n    args: {args}\n    lock: {lock}\n    confirm: never\n{extra}")
 }
 
 /// The fixture in org chart mode with the check gate `divide-present` and the environment
@@ -2304,15 +2304,13 @@ fn confirm_fixture(mode: &str) -> (Env, PathBuf, PathBuf) {
     };
     commit_repo(&env, &[(file, &body)], "the probe logs its runs");
     let m = std::fs::read_to_string(&env.machine).unwrap();
-    assert!(m.contains("    lock: d365-env\n"), "{m}");
-    std::fs::write(
-        &env.machine,
-        m.replace(
-            "    lock: d365-env\n",
-            &format!("    lock: d365-env\n    confirm: {mode}\n"),
-        ),
-    )
-    .unwrap();
+    let opt_out = "    confirm: never\n";
+    assert!(m.contains(opt_out), "{m}");
+    let setting = match mode {
+        "default" => String::new(),
+        _ => format!("    confirm: {mode}\n"),
+    };
+    std::fs::write(&env.machine, m.replace(opt_out, &setting)).unwrap();
     (env, marker, log)
 }
 
@@ -2419,10 +2417,10 @@ fn m12_07_confirm_first_stops_before_any_gate_and_resume_is_the_yes() {
 }
 
 /// AC-2 (the second half): with `first` a later checkpoint of the same task does not stop;
-/// AC-3: with `always` every new checkpoint stops once.
+/// AC-3: with `always` (including an omitted mode) every new checkpoint stops once.
 #[test]
 fn m12_07_first_asks_once_per_task_and_always_once_per_checkpoint() {
-    for (mode, stops) in [("first", 1), ("always", 2)] {
+    for (mode, stops) in [("first", 1), ("always", 2), ("default", 2)] {
         let (env, _marker, probe) = confirm_fixture(mode);
         let id = format!("CM-{mode}");
         create(&env, &id);
@@ -2457,7 +2455,7 @@ fn m12_07_first_asks_once_per_task_and_always_once_per_checkpoint() {
         );
         let (code, err) = toryo(&env, &["resume", &id, "--fake-agents", &s1], &[]);
         let mut err = err;
-        if mode == "always" {
+        if stops == 2 {
             // the second checkpoint stops again; one more yes
             assert_eq!(code, 1, "{mode}: {err}");
             assert_eq!(task(&env, &id).state, St::Escalated, "{mode}: {err}");
@@ -2762,7 +2760,7 @@ fn m13_08_an_environment_gate_program_that_cannot_start_is_a_machine_stop() {
     define_gates(
         &env,
         &format!(
-            "  dbsync:\n    program: '{}'\n    args: []\n    lock: d365-env\n",
+            "  dbsync:\n    program: '{}'\n    args: []\n    lock: d365-env\n    confirm: never\n",
             fwd(&bad)
         ),
     );

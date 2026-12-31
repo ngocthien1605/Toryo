@@ -60,9 +60,17 @@ fn stop(class: &'static str, reason: String) -> anyhow::Error {
 /// where `LOCALAPPDATA` does not exist). The machine's `verify.verify_root` replaces the
 /// repository's (review H2, M11-A2).
 pub fn verify_root(cfg: &Effective) -> PathBuf {
-    expand_vars(verify_root_setting(cfg))
+    expand_verify_root(cfg)
         .map(PathBuf::from)
         .unwrap_or_else(|_| data_dir().join("verify"))
+}
+
+/// Apply the expansion policy of the file that supplied the effective root.
+pub fn expand_verify_root(cfg: &Effective) -> Result<String> {
+    match &cfg.machine_verify.verify_root {
+        Some(root) => crate::config::expand_machine_vars(root),
+        None => expand_vars(&cfg.repo.verify.verify_root),
+    }
 }
 
 /// The `verify_root` in force, as written: the machine's, else the repository's (M11-A2).

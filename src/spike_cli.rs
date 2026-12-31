@@ -715,9 +715,7 @@ pub fn spike(cli: &Cli, cmd: &SpikeCmd) -> Result<i32> {
             // there is a config, else the default
             let vr = load_config(cli)
                 .ok()
-                .and_then(|c| {
-                    toryo::config::expand_vars(toryo::engine::verify::verify_root_setting(&c)).ok()
-                })
+                .and_then(|c| toryo::engine::verify::expand_verify_root(&c).ok())
                 .map(PathBuf::from);
             ok(lowil::lowil_canary(vr)?)
         }

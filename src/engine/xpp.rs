@@ -19,7 +19,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::config::{expand_vars, CommandKind, CommandSpec, Effective, XppToolchain};
+use crate::config::{expand_machine_vars, CommandKind, CommandSpec, Effective, XppToolchain};
 use crate::runner::CommandResult;
 
 /// The package with `xppc.exe` and the X++ build tasks.
@@ -249,7 +249,7 @@ pub fn resolve_packages(nugets: &Path) -> Result<Vec<Package>> {
 /// not required to exist here — [`check_msbuild`] is the admission check.
 pub fn resolve(tc: &XppToolchain) -> Result<Toolchain> {
     let expand = |key: &str, v: &str| {
-        expand_vars(v)
+        expand_machine_vars(v)
             .map(PathBuf::from)
             .with_context(|| format!("{UNAVAILABLE}: toolchains.xpp.{key}"))
     };

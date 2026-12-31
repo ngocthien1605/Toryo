@@ -190,9 +190,8 @@ gates:
   # OPTIONAL, off by default: let Toryo deploy the checkpoint too. To use it, uncomment this gate, add
   # `dbsync` to the implementer's `before_handoff` (after `build`), and define `environment_gates.dbsync`
   # in the machine config (templates/d365fo/toryo.local.yaml.example, templates/d365fo/machine/dbsync.ps1.example).
-  # The gate DEPLOYS the checkpoint to the dev environment before the review and before you have read
-  # the code; `confirm: first` on the machine entry makes the first run of a task stop and ask you
-  # (`toryo resume <id>` is the yes).
+  # The gate deploys the checkpoint to the dev environment before review. With the default
+  # `confirm: always`, inspect each new checkpoint and run `toryo resume <id>` to approve it.
   #
   # dbsync:
   #   kind: environment   # command: toryo.local.yaml -> environment_gates.dbsync
