@@ -1335,20 +1335,9 @@ mod tests {
         let target = d.path().join("precious");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("keep.txt"), "x").unwrap();
-        let junction = |link: &Path| {
-            let ok = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(link)
-                .arg(&target)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "mklink /J {}", link.display());
-        };
         // in place of the folder
         let envgate = d.path().join("envgate");
-        junction(&envgate);
+        crate::dir_link::create(&envgate, &target).unwrap();
         empty_dir(&envgate).unwrap();
         assert!(
             target.join("keep.txt").exists(),
@@ -1360,7 +1349,7 @@ mod tests {
             "a real folder now"
         );
         // inside it
-        junction(&envgate.join("inner"));
+        crate::dir_link::create(&envgate.join("inner"), &target).unwrap();
         std::fs::write(envgate.join("stray.txt"), "x").unwrap();
         empty_dir(&envgate).unwrap();
         assert_eq!(std::fs::read_dir(&envgate).unwrap().count(), 0);
@@ -1858,18 +1847,7 @@ mod tests {
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("cli.js"), "keep").unwrap();
         std::fs::remove_dir_all(root.join("dist")).unwrap();
-        #[cfg(windows)]
-        let linked = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(root.join("dist"))
-            .arg(&target)
-            .output()
-            .unwrap()
-            .status
-            .success();
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&target, root.join("dist")).is_ok();
-        assert!(linked, "a link could be made");
+        crate::dir_link::create(&root.join("dist"), &target).unwrap();
         remove_entry(&root, "dist/cli.js").unwrap();
         assert!(target.join("cli.js").exists(), "the target keeps its file");
         assert!(std::fs::symlink_metadata(root.join("dist")).is_err());

@@ -322,16 +322,7 @@ fn a_linked_policy_directory_outside_the_checkout_blocks_the_turn() {
     std::fs::write(outside.join("private.md"), "outside-content").unwrap();
     let link = env.repo.join(".toryo/context");
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, &link).unwrap();
-    #[cfg(windows)]
-    assert!(std::process::Command::new("cmd")
-        .args(["/c", "mklink", "/J"])
-        .arg(&link)
-        .arg(&outside)
-        .status()
-        .unwrap()
-        .success());
+    dir_link::create(&link, &outside).unwrap();
 
     let preview = command(&env, &["context", "show", "LINK-1", "--stage", "plan"], &[])
         .output()
@@ -626,18 +617,7 @@ fn m13_07_doctor_does_not_follow_a_link_under_the_toryo_folder() {
     std::fs::create_dir_all(&ctx).unwrap();
     std::fs::write(ctx.join("10-ok.md"), "plain text\n").unwrap();
     let link = dir.join("loop");
-    #[cfg(windows)]
-    {
-        let o = std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(&link)
-            .arg(&dir)
-            .output()
-            .unwrap();
-        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    dir_link::create(&link, &dir).unwrap();
     let lines = doctor_lines(&env, None);
     let l = line_with(&lines, "text file(s) under .toryo/ are UTF-8");
     assert!(l.contains("OK") && l.contains("1 text file(s)"), "{l}");

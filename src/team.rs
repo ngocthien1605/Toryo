@@ -1675,20 +1675,7 @@ mod tests {
         let real = d.path().join("a-long-folder-name");
         std::fs::create_dir_all(real.join("repo")).unwrap();
         let alias = d.path().join("alias");
-        #[cfg(windows)]
-        {
-            let ok = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&alias)
-                .arg(&real)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "mklink /J {}", alias.display());
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        crate::dir_link::create(&alias, &real).unwrap();
         let s = |p: PathBuf| p.display().to_string();
         let repo = real.join("repo");
         let via_alias = alias.join("repo");
@@ -1707,20 +1694,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("exists.ps1"), "x").unwrap();
         let link = repo.join("link");
-        #[cfg(windows)]
-        {
-            let ok = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(&link)
-                .arg(&outside)
-                .output()
-                .unwrap()
-                .status
-                .success();
-            assert!(ok, "mklink /J {}", link.display());
-        }
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        crate::dir_link::create(&link, &outside).unwrap();
         for p in [
             link.join("new.ps1"),
             link.join("exists.ps1"),
@@ -1739,7 +1713,7 @@ mod tests {
             let out = std::process::Command::new("cmd")
                 .raw_arg(format!(
                     "/c for %I in (\"{}\") do @echo %~sI",
-                    real.display()
+                    crate::dir_link::cmd_path(&real)
                 ))
                 .output()
                 .unwrap();
@@ -1967,14 +1941,8 @@ mod tests {
         let real = d.path().join("realdir");
         std::fs::create_dir_all(&real).unwrap();
         let link = d.path().join("prog.exe");
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&real)
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !made {
-            eprintln!("skipped: no junction could be made here");
+        if let Err(err) = crate::dir_link::create(&link, &real) {
+            eprintln!("skipped: no junction could be made here: {err}");
             return;
         }
         assert!(!crate::engine::gates::startable(&link));

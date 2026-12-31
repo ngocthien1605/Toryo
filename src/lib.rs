@@ -13,6 +13,9 @@ pub mod agents;
 pub mod config;
 pub mod config_show;
 pub mod contract;
+#[cfg(test)]
+#[path = "../tests/common/dir_link.rs"]
+mod dir_link;
 pub mod doctor;
 pub mod domain;
 pub mod engine;
