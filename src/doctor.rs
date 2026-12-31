@@ -9,8 +9,10 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agents::claude::LaunchMode;
 use crate::config::{
-    data_dir, expand_vars, resolve_profile_secrets, Billing, Effective, Origin, ProfileKind,
+    data_dir, expand_machine_vars, expand_vars, resolve_profile_secrets, Billing, Effective,
+    Origin, Profile, ProfileKind,
 };
 use crate::evidence::{self as results, evidence_status, run_version, EvidenceStatus};
 use crate::git::{GitCmd, Loc};
@@ -617,6 +619,7 @@ pub fn run(
     json: bool,
     config_source: &str,
     config_variable: Option<&Path>,
+    claude_mode: LaunchMode,
 ) -> Result<i32> {
     let mut r = Report::default();
     r.add(
@@ -716,7 +719,7 @@ pub fn run(
     let records = results::load();
     for (name, p) in &cfg.repo.profiles {
         let area = format!("profile {name}");
-        let exe = match expand_vars(&p.exe) {
+        let exe = match expand_machine_vars(&p.exe) {
             Ok(e) => PathBuf::from(e),
             Err(e) => {
                 r.add(Level::Fail, &area, format!("{e:#}"));
@@ -828,8 +831,9 @@ pub fn run(
                 profile_evidence(
                     &mut r,
                     &records,
-                    "claude-isolation",
                     name,
+                    p,
+                    claude_mode,
                     current.as_deref(),
                     &area,
                     "launch-mode isolation (R44b); run `toryo doctor --canaries`",
@@ -863,8 +867,9 @@ pub fn run(
                 profile_evidence(
                     &mut r,
                     &records,
-                    "codex-canary",
                     name,
+                    p,
+                    claude_mode,
                     current.as_deref(),
                     &area,
                     "sandbox canary (R18/R27); run `toryo doctor --canaries` — profile is UNUSABLE until it passes",
@@ -921,9 +926,9 @@ pub fn run(
     match evidence_status(
         &records,
         "git-canary",
-        "",
         "git",
         results::git_version().as_deref(),
+        None,
     ) {
         st @ EvidenceStatus::Stale { .. } => r.add(
             Level::Warn,
@@ -957,7 +962,7 @@ fn path_length_check(r: &mut Report, cfg: &Effective) {
     let area = "paths";
     let (Ok(wt), Ok(vr)) = (
         expand_vars(&cfg.repo.project.worktrees_root),
-        expand_vars(crate::engine::verify::verify_root_setting(cfg)),
+        crate::engine::verify::expand_verify_root(cfg),
     ) else {
         return;
     };
@@ -1083,7 +1088,7 @@ fn os_long_paths_check(value: Option<u32>) -> Check {
 fn verify_root_check(r: &mut Report, cfg: &Effective) {
     let area = "verify root";
     // M11-A2: the machine's `verify.verify_root` replaces the repository's
-    let root = match expand_vars(crate::engine::verify::verify_root_setting(cfg)) {
+    let root = match crate::engine::verify::expand_verify_root(cfg) {
         Ok(v) => PathBuf::from(v),
         Err(e) => return r.add(Level::Fail, area, format!("{e:#}")),
     };
@@ -1129,18 +1134,20 @@ fn verify_root_check(r: &mut Report, cfg: &Effective) {
     }
 }
 
-/// R51: a profile's isolation canary must have passed for the CLI version installed now.
+/// R51: use the same profile, mode and CLI version checks as the run gate.
 #[allow(clippy::too_many_arguments)]
 fn profile_evidence(
     r: &mut Report,
     records: &[Value],
-    spike: &str,
-    profile: &str,
+    name: &str,
+    profile: &Profile,
+    claude_mode: LaunchMode,
     current: Option<&str>,
     area: &str,
     hint: &str,
 ) {
-    let st = evidence_status(records, spike, profile, profile, current);
+    let spike = results::canary_spike(profile.kind);
+    let st = evidence_status(records, spike, name, current, Some((profile, claude_mode)));
     match &st {
         EvidenceStatus::Verified { .. } => r.add(
             Level::Ok,
@@ -1413,7 +1420,7 @@ pub fn xpp_checks(
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "the machine config".into());
-    match expand_vars(&x.msbuild).map(PathBuf::from) {
+    match expand_machine_vars(&x.msbuild).map(PathBuf::from) {
         Ok(m) if m.is_file() => r.add(Level::Ok, area, format!("MSBuild {}", m.display())),
         Ok(m) => {
             let proposal = match vswhere() {
@@ -1428,7 +1435,8 @@ pub fn xpp_checks(
         }
         Err(e) => r.add(Level::Fail, area, format!("toolchains.xpp.msbuild: {e:#}")),
     }
-    let packages = expand_vars(&x.nugets).and_then(|n| xpp::resolve_packages(Path::new(&n)));
+    let packages =
+        expand_machine_vars(&x.nugets).and_then(|n| xpp::resolve_packages(Path::new(&n)));
     let platform = match packages {
         Ok(p) => {
             let short = |id: &str| {
@@ -1459,8 +1467,8 @@ pub fn xpp_checks(
         }
     };
     if let Some(ude) = &x.ude_metadata {
-        let file =
-            expand_vars(ude).map(|u| Path::new(&u).join("bin").join("InstalledVersion.json"));
+        let file = expand_machine_vars(ude)
+            .map(|u| Path::new(&u).join("bin").join("InstalledVersion.json"));
         let read = file
             .as_ref()
             .map_err(|e| format!("{e:#}"))
@@ -1474,7 +1482,7 @@ pub fn xpp_checks(
         }
     }
     for e in &x.extra_references {
-        match expand_vars(e).map(PathBuf::from) {
+        match expand_machine_vars(e).map(PathBuf::from) {
             Ok(p) if p.is_dir() => {
                 r.add(Level::Ok, area, format!("extra reference {}", p.display()))
             }

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::git::{parse_status_z, GitCmd, Loc};
 
@@ -22,6 +22,13 @@ pub struct Worktree<'a> {
     pub loc: Loc,
 }
 
+/// One unrenamed path in a commit diff, including gitlinks without .gitmodules.
+pub struct CommitChange {
+    pub status: String,
+    pub path: String,
+    pub gitlink: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointCommit {
     pub sha: String,
@@ -34,7 +41,7 @@ impl<'a> Worktree<'a> {
         Self {
             g,
             path: path.to_path_buf(),
-            loc: Loc::Discover(path.to_path_buf()),
+            loc: g.worktree_loc(path),
         }
     }
 
@@ -89,13 +96,14 @@ impl<'a> Worktree<'a> {
     /// The paths that differ between the commits `from` and `to`: `(status, path)`, the
     /// status a `diff --name-status` letter (`A`, `M`, `D`, `T`). Rename detection is off, as
     /// in [`Worktree::changed`].
-    pub fn changed_between(&self, from: &str, to: &str) -> Result<Vec<(String, String)>> {
+    pub fn changed_between(&self, from: &str, to: &str) -> Result<Vec<CommitChange>> {
         let out = self.g.run(
             &self.loc,
             true,
             &[
                 "diff",
-                "--name-status",
+                "--raw",
+                "--ignore-submodules=none",
                 "-z",
                 "--no-renames",
                 "--no-ext-diff",
@@ -109,8 +117,16 @@ impl<'a> Worktree<'a> {
             .filter(|s| !s.is_empty())
             .map(|s| String::from_utf8_lossy(s).to_string());
         let mut v = Vec::new();
-        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
-            v.push((status, path));
+        // --raw -z --no-renames: :oldmode newmode oldoid newoid status NUL path NUL.
+        while let Some(header) = fields.next() {
+            let mut parts = header.split_ascii_whitespace();
+            let mode = parts.nth(1).context("missing Git diff mode")?;
+            let status = parts.nth(2).context("missing Git diff status")?;
+            v.push(CommitChange {
+                status: status.into(),
+                path: fields.next().context("missing Git diff path")?,
+                gitlink: mode == "160000",
+            });
         }
         Ok(v)
     }

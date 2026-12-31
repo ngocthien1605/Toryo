@@ -785,3 +785,23 @@ fn git_filter_textconv_canary() {
     );
     assert!(trusted_marker.exists(), "the trusted filter process ran");
 }
+
+#[test]
+fn a_restart_checks_the_original_git_directory_even_with_a_broken_pointer() {
+    let env = setup("codex-openai");
+    create(&env, "PIN");
+    let t = task(&env, "PIN");
+    std::fs::write(t.worktree.join(".git"), "gitdir: missing\n").unwrap();
+    std::fs::write(t.repo.join(".git/hooks/post-checkout"), "# changed\n").unwrap();
+    let s = script(&env, "pin.json", json!({}));
+    let (code, err) = toryo(&env, &["run", "PIN", "--yes", "--fake-agents", &s], &[]);
+    assert_ne!(code, 0, "{err}");
+    let t = task(&env, "PIN");
+    assert_eq!(t.state, St::Escalated, "{err}");
+    let reason = t.machine.reason().unwrap();
+    assert!(
+        reason.contains("@git/pointer") && reason.contains("@git/hooks/post-checkout"),
+        "{reason}"
+    );
+    assert!(calls(&env, "PIN").is_empty());
+}

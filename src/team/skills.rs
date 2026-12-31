@@ -77,10 +77,9 @@ pub fn valid_skill_name(name: &str) -> bool {
 
 /// The machine's skills folder of the frozen roots, expanded (`%VAR%`).
 pub fn machine_skills_dir(roots: &SkillRoots) -> Option<PathBuf> {
-    roots
-        .machine
-        .as_deref()
-        .map(|m| PathBuf::from(crate::config::expand_vars(m).unwrap_or_else(|_| m.to_string())))
+    roots.machine.as_deref().map(|m| {
+        PathBuf::from(crate::config::expand_machine_vars(m).unwrap_or_else(|_| m.to_string()))
+    })
 }
 
 /// Where `name` is looked up, in order (D3): `<repo>/.toryo/skills/<name>/SKILL.md`, then
@@ -117,21 +116,28 @@ pub fn resolve_skill(
     }
     let places = skill_candidates(name, repo, machine);
     for (origin, path) in &places {
-        if let Ok(bytes) = std::fs::read(path) {
-            // M12-10: a SKILL.md that is not UTF-8 is refused by name, not sent as `�`
-            let text = crate::textfile::decode(path, &bytes)
-                .map_err(|e| format!("{e:#}"))?
-                .replace("\r\n", "\n");
-            return Ok(Skill {
-                name: name.to_string(),
-                origin: *origin,
-                path: path.clone(),
-                sha256: crate::engine::task::sha256_hex(text.as_bytes()),
-                bytes: text.len(),
-                description: skill_description(&text),
-                text,
-            });
-        }
+        let result = match origin {
+            SkillOrigin::Repo => crate::engine::context::read_repo_context(repo, path),
+            SkillOrigin::Machine => std::fs::read(path),
+        };
+        let bytes = match result {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        // M12-10: a SKILL.md that is not UTF-8 is refused by name, not sent as `�`
+        let text = crate::textfile::decode(path, &bytes)
+            .map_err(|e| format!("{e:#}"))?
+            .replace("\r\n", "\n");
+        return Ok(Skill {
+            name: name.to_string(),
+            origin: *origin,
+            path: path.clone(),
+            sha256: crate::engine::task::sha256_hex(text.as_bytes()),
+            bytes: text.len(),
+            description: skill_description(&text),
+            text,
+        });
     }
     let shown: Vec<String> = places
         .iter()

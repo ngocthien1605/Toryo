@@ -173,11 +173,10 @@ One High, four Medium, four Low; the High and the Mediums fixed here.
 
 ### M12-07 — confirm before deploy (X17)
 
-- **Key:** machine config `environment_gates.<name>.confirm: never | first | always` (`config::Confirm`, default `never`).
-  `skip_serializing_if = Confirm::is_never` — **an existing configuration keeps its frozen digest**; a gate with
-  `first`/`always` has `"confirm"` in its frozen part (unit test `config::tests::the_confirm_key_of_an_environment_gate`,
-  also: an unknown word is a load error naming the allowed ones). `config show` (text and `--json`: `"confirm"`) and
-  `doctor` (`environment gate … can start here (confirm: first)`) print it.
+- The machine key `environment_gates.<name>.confirm` now defaults to `always`. M12 originally omitted `never`
+  from the frozen configuration. Older snapshots without a mode now require confirmation for each checkpoint.
+  New snapshots store every mode explicitly, including `never`. The unit test `config::tests::the_confirm_key_of_an_environment_gate`
+  checks the default, round trips and invalid modes. Both `config show` and `doctor` print the mode.
 - **The stop** (`Runner::confirm_preflight`, in `verify()` right after the gate preflights, before the checkout and any
   gate): for each environment gate of the implementer's `before_handoff` that this machine defines and whose
   `confirm` is not satisfied — `first`: any confirmation of the gate in this task; `always`: this checkpoint commit —
@@ -193,8 +192,8 @@ One High, four Medium, four Low; the High and the Mediums fixed here.
 - **Tests** (`m11_env_gates`): `m12_07_confirm_first_stops_before_any_gate_and_resume_is_the_yes` (AC-2, AC-4: no check
   gate ran — the probe gate logs its runs —, nothing deployed, one implement attempt, `run --yes` does not skip, resume
   confirms, `fix_cycle == 0`), `m12_07_first_asks_once_per_task_and_always_once_per_checkpoint` (AC-2 second half, AC-3:
-  `first` stops once over two checkpoints, `always` twice). AC-1: the whole existing suite passes unchanged with the
-  default. AC-5: README and HUONG-DAN gate paragraphs; M12-18 puts `confirm: first` into the machine example, M12-19
+  `first` stops once over two checkpoints, `always` and an omitted mode twice). Tests of unattended deploys set
+  `confirm: never` explicitly. AC-5: README and HUONG-DAN gate paragraphs; M12-18 puts `confirm: first` into the machine example, M12-19
   the class into the escalation table.
 
 ### M12-08 — `base_branch` is honoured; keys without effect say so (X19, X20)

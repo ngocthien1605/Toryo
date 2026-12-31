@@ -47,11 +47,68 @@ pub struct FilterPlan {
     pub untrusted_referenced: Vec<String>,
 }
 
+/// Fixed locations for a linked worktree. The worktree's own pointer is writable.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct GitDirs {
+    pub admin: PathBuf,
+    pub common: PathBuf,
+}
+
+impl GitDirs {
+    pub fn discover(g: &GitCmd, loc: &Loc, repo: &Loc) -> Result<Self> {
+        Ok(Self {
+            admin: g
+                .run_str(loc, true, &["rev-parse", "--absolute-git-dir"])?
+                .into(),
+            common: g.common_dir(repo)?,
+        })
+    }
+
+    pub fn validate_pointer(&self, wt: &Path, pointer: &str) -> Result<()> {
+        let target = pointer
+            .trim_end()
+            .strip_prefix("gitdir: ")
+            .context("invalid Git pointer")?;
+        if std::fs::canonicalize(wt.join(target))? != std::fs::canonicalize(&self.admin)? {
+            bail!("redirected Git pointer in {}", wt.display());
+        }
+        Ok(())
+    }
+
+    /// Require a direct worktrees/ entry of this repository, linked back to this
+    /// checkout. Resolve relative Git paths from the file that contains them.
+    pub fn validate(&self, wt: &Path) -> Result<()> {
+        let common = std::fs::canonicalize(&self.common)?;
+        let admin = std::fs::canonicalize(&self.admin)?;
+        let worktrees = common.join("worktrees");
+        if admin.parent() != Some(&worktrees)
+            || std::fs::canonicalize(
+                admin.join(std::fs::read_to_string(admin.join("commondir"))?.trim_end()),
+            )? != common
+        {
+            bail!("unexpected Git directory for {}", wt.display());
+        }
+        let back = admin.join(std::fs::read_to_string(admin.join("gitdir"))?.trim_end());
+        if back.file_name() != Some(".git".as_ref())
+            || std::fs::canonicalize(back.parent().context("missing gitdir parent")?)?
+                != std::fs::canonicalize(wt)?
+        {
+            bail!(
+                "Git directory {} does not point back to {}",
+                admin.display(),
+                wt.display()
+            );
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GitCmd {
     pub git: PathBuf,
     pub empty_hooks: PathBuf,
     pub filters: FilterPlan,
+    pub(crate) worktrees: BTreeMap<PathBuf, GitDirs>,
 }
 
 impl GitCmd {
@@ -69,7 +126,29 @@ impl GitCmd {
             git: git.into(),
             empty_hooks,
             filters: FilterPlan::default(),
+            worktrees: BTreeMap::new(),
         })
+    }
+
+    pub(crate) fn common_dir(&self, repo: &Loc) -> Result<PathBuf> {
+        Ok(self
+            .run_str(
+                repo,
+                true,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )?
+            .into())
+    }
+
+    /// Worktrees managed by the engine always use their recorded directories.
+    pub fn worktree_loc(&self, path: &Path) -> Loc {
+        match self.worktrees.get(path) {
+            Some(dirs) => Loc::Explicit {
+                git_dir: dirs.admin.clone(),
+                work_tree: path.into(),
+            },
+            None => Loc::Discover(path.into()),
+        }
     }
 
     /// The hardening prefix (everything before the subcommand).
@@ -157,6 +236,9 @@ impl GitCmd {
             Loc::Explicit { git_dir, work_tree } => {
                 args.push(format!("--git-dir={}", git_dir.display()));
                 args.push(format!("--work-tree={}", work_tree.display()));
+                if let Some(dirs) = self.worktrees.get(work_tree) {
+                    cmd.env("GIT_COMMON_DIR", &dirs.common);
+                }
                 cmd.current_dir(work_tree);
             }
         }

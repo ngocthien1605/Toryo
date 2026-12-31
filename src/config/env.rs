@@ -68,9 +68,38 @@ pub fn residual_var(s: &str) -> Option<String> {
     var_regex().captures(s).map(|c| c[1].to_string())
 }
 
-/// Expand `%VAR%` (Windows style). Unknown variables are an error. Names may contain `(` `)`,
-/// as in `%ProgramFiles(x86)%` (EC-28).
+/// Repository settings can name only directory variables. Check every name before
+/// looking up any values so an error never includes a partially expanded string.
 pub fn expand_vars(s: &str) -> Result<String> {
+    const DIRECTORIES: &[&str] = &[
+        "USERPROFILE",
+        "HOME",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PROGRAMDATA",
+        "TEMP",
+        "TMP",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "SystemRoot",
+        "XDG_DATA_HOME",
+    ];
+    for capture in var_regex().captures_iter(s) {
+        let name = &capture[1];
+        if !DIRECTORIES
+            .iter()
+            .any(|&dir| dir == name || (cfg!(windows) && dir.eq_ignore_ascii_case(name)))
+        {
+            bail!("environment variable %{name}% is not allowed in repository configuration");
+        }
+    }
+    expand_machine_vars(s)
+}
+
+/// Unrestricted expansion for values supplied exclusively by the machine owner.
+/// Unknown variables are an error, including names with parentheses (EC-28).
+pub(crate) fn expand_machine_vars(s: &str) -> Result<String> {
     let re = var_regex();
     let mut err = None;
     let out = re.replace_all(s, |c: &regex::Captures| match std::env::var(&c[1]) {

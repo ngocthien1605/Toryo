@@ -241,8 +241,9 @@ impl<'a> Engine<'a> {
         r.set_red(&red);
         crash_point("red_green:after_red_commit");
         // its clean checkout at the verify boundary, under the verify lock the stage holds
-        let red_slot = verify::Slot::red(&t, &proof.slot);
-        let red_co = verify::prepare_in(&self.g, &t, &self.cfg, &red.sha, b, &red_slot)?;
+        let red_slot = verify::Slot::red(&proof.slot);
+        let red_co =
+            verify::prepare_in(self.store, &self.g, &t, &self.cfg, &red.sha, b, &red_slot)?;
         let mut env = verify::env(&red_co);
         verify::set_gate_vars(&mut env, &t.id, &red.sha, &red_co, &red_co.dir);
         xpp::set_ui_language(&mut env, &BTreeMap::new());

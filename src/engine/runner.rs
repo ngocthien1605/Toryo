@@ -135,18 +135,30 @@ pub fn task_policy(t: &TaskRow, cfg: &Effective) -> Result<(GitCmd, Protected, V
     // R59: `tool: xpp` adds `**/Directory.Build.*` — MSBuild reads them from parent folders
     let mut globs = cfg.repo.policy.protected_paths.clone();
     globs.extend(verify_globs(&cmds));
-    let p = Protected::new(exact, &globs)
+    let mut p = Protected::new(exact, &globs)
         .with_build_entries(&cfg.build_entries)
         .with_policy(
             &parse_allow_protected(&task_md),
             &cfg.repo.policy.deny_paths,
         );
+    p.allow_submodules = cfg.repo.policy.allow_submodules;
     // M11-C2: the implementer's write fence (org chart mode)
     let p = match cfg.team.as_ref().and_then(|t| t.role("implementer")) {
         Some(r) => p.with_fence(&r.writes, &r.never),
         None => p,
     };
     Ok((g, p, cmds))
+}
+
+/// Restore the fixed Git locations before any operation on an existing task.
+pub fn stored_policy(
+    store: &Store,
+    t: &TaskRow,
+    cfg: &Effective,
+) -> Result<(GitCmd, Protected, Vec<CommandSpec>)> {
+    let (mut g, protect, cmds) = task_policy(t, cfg)?;
+    super::task::pin_worktrees(store, t, &mut g)?;
+    Ok((g, protect, cmds))
 }
 
 /// The writing stage label for a fix cycle: `implement`, `fix-1`, `fix-2`, …
@@ -216,7 +228,7 @@ impl<'a> Engine<'a> {
             store.call(move |tx| store::get_task(tx, &i))?
         };
         let cfg = frozen_config(&t)?;
-        let (g, protect, cmds) = task_policy(&t, &cfg)?;
+        let (g, protect, cmds) = stored_policy(store, &t, &cfg)?;
         Ok(Self {
             store,
             hub,
@@ -930,11 +942,10 @@ fn skill_unavailable_reason(t: &TaskRow, stage: &str, profile: &str, missing: &[
     )
 }
 
-/// M12-10: the `context_unreadable` reason — each file that is not UTF-8, by name, and the way
-/// out (the file is read from the repository checkout, so nothing is frozen with the task).
+/// Name each refused source and explain how to retry after fixing it.
 fn context_unreadable_reason(t: &TaskRow, stage: &str, profile: &str, files: &[String]) -> String {
     format!(
-        "{}: the {stage} turn ({profile}) was not started — {}; saved as UTF-8 on the machine: `toryo resume {}`",
+        "{}: the {stage} turn ({profile}) was not started — {}. Fix the listed context files and run `toryo resume {}`",
         context::CONTEXT_UNREADABLE,
         files.join("; "),
         t.id

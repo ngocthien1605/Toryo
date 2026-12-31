@@ -217,6 +217,7 @@ pub fn review_violations(v: &Value, ac_ids: &[String]) -> Vec<String> {
 /// `AGENTS.md` (Codex loads it as project instructions) and `.Claude\` is `.claude\`. The
 /// paths are repo-relative with `/` or `\`.
 pub struct Protected {
+    pub(super) allow_submodules: bool,
     /// Normalised (`/`, no `./`), lower-case.
     exact: Vec<String>,
     globs: Vec<regex::Regex>,
@@ -534,6 +535,7 @@ impl Protected {
     /// `exact` rather than a path of its own.
     pub fn new(exact: Vec<String>, globs: &[String]) -> Self {
         Self {
+            allow_submodules: false,
             exact: exact
                 .iter()
                 .map(|e| norm_path(e).trim_end_matches('/').to_lowercase())
@@ -996,13 +998,24 @@ const INTERPRETERS: &[(&str, &[&str], &[&str])] = &[
     ("zsh", &["-c"], &["-o", "-O"]),
     ("dash", &["-c"], &["-o", "-O"]),
     ("ksh", &["-c"], &["-o", "-O"]),
-    ("python", &["-c", "-m"], &["-W", "-X"]),
-    ("python3", &["-c", "-m"], &["-W", "-X"]),
-    ("py", &["-c", "-m"], &["-W", "-X"]),
+    (
+        "python",
+        &["-c", "-m"],
+        &["-W", "-X", "--check-hash-based-pycs"],
+    ),
     (
         "node",
         &["-e", "-p", "--eval", "--print"],
-        &["-r", "--require", "--import", "--loader", "--env-file"],
+        &[
+            "--inspect-port",
+            "--env-file",
+            "--env-file-if-exists",
+            "--conditions",
+            "-C",
+            "--test-reporter",
+            "--test-reporter-destination",
+            "--test-name-pattern",
+        ],
     ),
     ("ruby", &["-e"], &["-I", "-r"]),
     ("perl", &["-e", "-E"], &["-I"]),
@@ -1048,10 +1061,29 @@ const INTERPRETERS: &[(&str, &[&str], &[&str])] = &[
     ),
 ];
 
+/// Versioned executables such as python3.12.exe use the same option grammar.
+/// Only accept dotted numeric suffixes, never an arbitrary prefix match.
+fn interpreter(base: &str) -> &str {
+    if base == "py" {
+        return "python";
+    }
+    for name in ["python", "pypy", "ruby", "perl", "php", "node"] {
+        if base.strip_prefix(name).is_some_and(|v| {
+            v.is_empty()
+                || v.split('.')
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        }) {
+            return if name == "pypy" { "python" } else { name };
+        }
+    }
+    base
+}
+
 /// M11-R6: what a script or program file ends with — a candidate with one of these (or a path
 /// separator) is a script; one without is not refused on a misparse.
-pub const SCRIPT_EXTENSIONS: [&str; 11] = [
-    ".ps1", ".psm1", ".cmd", ".bat", ".sh", ".py", ".js", ".ts", ".rb", ".pl", ".exe",
+pub const SCRIPT_EXTENSIONS: [&str; 13] = [
+    ".ps1", ".psm1", ".cmd", ".bat", ".sh", ".py", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl",
+    ".exe",
 ];
 
 /// The shells of [`INTERPRETERS`] (short-flag clusters, `-c` command strings).
@@ -1110,14 +1142,23 @@ fn sure(t: &str) -> bool {
 
 /// PowerShell's `-Command` / `-c`.
 fn is_command_flag(a: &str) -> bool {
-    ["-command", "-c", "/command", "/c"]
+    command_with_args(a)
+        || [
+            "-command", "-comman", "-comma", "-comm", "-com", "-co", "-c", "/command", "/c",
+        ]
+        .iter()
+        .any(|f| a.eq_ignore_ascii_case(f))
+}
+
+fn command_with_args(a: &str) -> bool {
+    ["-commandwithargs", "-cwa", "/commandwithargs", "/cwa"]
         .iter()
         .any(|f| a.eq_ignore_ascii_case(f))
 }
 
 /// M11-R15 (X10): the **command string** a verify command hands to a shell, and which shell
 /// reads it — the rest of the arguments after `-Command` / `-c` of `pwsh` / `powershell`
-/// (unless `-File` is given) or after `/c` (`/k`) of `cmd`, joined; the argument after a
+/// (one argument for `-CommandWithArgs` / `-cwa`) or after `/c`, `/r` or `/k` of `cmd`, joined; the argument after a
 /// `sh`-family `-c`, also inside a short-flag cluster (`-ec`, `-lc`, `-euxc`) — with the folder
 /// it starts in (`""`: the checkout root; PowerShell's `-WorkingDirectory`). `None`: the command
 /// runs no command string, or where it runs cannot be followed. `args` is the range of the
@@ -1133,12 +1174,20 @@ pub fn command_string(program: &str, args: &[String]) -> Option<CommandString> {
         args,
     };
     if base == "pwsh" || base == "powershell" {
-        if args.iter().any(|a| is_file_flag(a)) {
+        let i = args
+            .iter()
+            .position(|a| is_command_flag(a) || is_file_flag(a))?;
+        if is_file_flag(&args[i]) {
             return None;
         }
         let dir = pwsh_dir(args)?;
-        let i = args.iter().position(|a| is_command_flag(a))?;
-        let mut s = make(args[i + 1..].join(" "), Shell::Pwsh, i..args.len());
+        // -CommandWithArgs consumes one command string. The rest are data.
+        let end = if command_with_args(&args[i]) {
+            (i + 2).min(args.len())
+        } else {
+            args.len()
+        };
+        let mut s = make(args[i + 1..end].join(" "), Shell::Pwsh, i..end);
         // (R19) PowerShell 7 runs `-Command` under `-WorkingDirectory`; Windows PowerShell 5.1
         // ignores the flag (both measured, see the notes): both folders are read, none refused
         s.both = !dir.is_empty();
@@ -1146,9 +1195,11 @@ pub fn command_string(program: &str, args: &[String]) -> Option<CommandString> {
         return Some(s);
     }
     if base == "cmd" {
-        let i = args
-            .iter()
-            .position(|a| a.eq_ignore_ascii_case("/c") || a.eq_ignore_ascii_case("/k"))?;
+        let i = args.iter().position(|a| {
+            a.eq_ignore_ascii_case("/c")
+                || a.eq_ignore_ascii_case("/k")
+                || a.eq_ignore_ascii_case("/r")
+        })?;
         return Some(make(args[i + 1..].join(" "), Shell::Cmd, i..args.len()));
     }
     if !SH_FAMILY.contains(&base.as_str()) {
@@ -1160,15 +1211,18 @@ pub fn command_string(program: &str, args: &[String]) -> Option<CommandString> {
         .map(|(_, _, v)| *v)?;
     let mut it = args.iter().enumerate();
     while let Some((_, a)) = it.next() {
-        let cluster = a.len() > 2 && a.starts_with('-') && !a.starts_with("--");
-        if a == "-c" || (cluster && a.contains('c')) {
+        if a == "--" || a == "-" {
+            return None;
+        }
+        let cluster = a.starts_with(['-', '+']) && !a.starts_with("--");
+        if cluster && a.starts_with('-') && a.contains('c') {
             return it.next().map(|(j, s)| make(s.clone(), Shell::Sh, j..j + 1));
         }
         if valued.iter().any(|f| a == f) || (cluster && a.ends_with(['o', 'O'])) {
             it.next(); // the flag's value
             continue;
         }
-        if !a.starts_with('-') {
+        if !a.starts_with(['-', '+']) {
             return None; // a script file, not a command string
         }
     }
@@ -1335,30 +1389,59 @@ pub fn entry_scripts(program: &str, args: &[String]) -> Vec<Entry> {
     if base == "make" || base == "gmake" {
         return make_entries(args);
     }
+    let base = interpreter(&base);
     let Some((_, inline, valued)) = INTERPRETERS.iter().find(|(n, _, _)| *n == base) else {
         return Vec::new();
     };
-    let shell = SH_FAMILY.contains(&base.as_str());
+    let shell = SH_FAMILY.contains(&base);
     // `deno run x.ts` (only `run` runs a script), `bun run x.ts` or `bun x.ts`
     let mut run_seen = false;
+    let mut options = true;
+    let mut entries = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if inline.iter().any(|f| a == f) {
-            return Vec::new();
+        if options && a == "--" {
+            options = false;
+            continue;
         }
-        if valued.iter().any(|f| a == f) {
+        if options && inline.iter().any(|f| a == f) {
+            return entries;
+        }
+        // Node also executes local loader modules. Keep them protected alongside
+        // the main script, including the --flag=value spelling.
+        if options && base == "node" {
+            let (flag, value) = a
+                .split_once('=')
+                .map_or((a.as_str(), None), |(f, v)| (f, Some(v)));
+            if matches!(
+                flag,
+                "--experimental-loader" | "--loader" | "--import" | "--require" | "-r"
+            ) {
+                if let Some(path) = value
+                    .or_else(|| it.next().map(String::as_str))
+                    .filter(|p| is_literal(p) && (p.starts_with("./") || p.starts_with(".\\")))
+                {
+                    entries.push(Entry {
+                        path: path.into(),
+                        refusable: true,
+                    });
+                }
+                continue;
+            }
+        }
+        if options && valued.iter().any(|f| a == f) {
             it.next(); // the flag's value
             continue;
         }
         // a shell's short-flag cluster ending in `o` / `O` takes a value (`-euo pipefail`)
-        let cluster = a.len() > 2 && a.starts_with('-') && !a.starts_with("--");
-        if shell && cluster {
+        let cluster = a.starts_with(['-', '+']) && !a.starts_with("--");
+        if options && shell && cluster {
             if a.ends_with(['o', 'O']) {
                 it.next();
             }
             continue;
         }
-        if !a.starts_with('-') {
+        if !options || !a.starts_with('-') {
             if !run_seen && (base == "deno" || base == "bun") {
                 run_seen = true;
                 if a == "run" {
@@ -1368,17 +1451,19 @@ pub fn entry_scripts(program: &str, args: &[String]) -> Vec<Entry> {
                     return Vec::new(); // `deno test`, `deno task …`: no script argument
                 }
             }
-            return if is_literal(a) && !has_scheme(a) {
-                vec![Entry {
-                    path: a.clone(),
-                    refusable: sure(a),
-                }]
-            } else {
-                Vec::new()
-            };
+            if is_literal(a) && !has_scheme(a) {
+                entries.insert(
+                    0,
+                    Entry {
+                        path: a.clone(),
+                        refusable: sure(a),
+                    },
+                );
+            }
+            break;
         }
     }
-    Vec::new()
+    entries
 }
 
 /// The first entry script of a verify command, as written (see [`entry_scripts`]).
@@ -2342,6 +2427,57 @@ mod tests {
         // the entry script is protected
         let files = verify_files(&cmds, d.path());
         assert!(files.contains(&"ci/x.sh".to_string()), "{files:?}");
+    }
+
+    #[test]
+    fn gate_options_do_not_hide_scripts_or_turn_data_into_commands() {
+        let paths = |program: &str, args: &[&str]| {
+            let args = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            entry_scripts(program, &args)
+                .into_iter()
+                .filter(|e| e.refusable)
+                .map(|e| e.path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths("pwsh", &["-cwa", "& ./run.ps1", "-File", "; ./data.ps1"]),
+            ["./run.ps1"]
+        );
+        assert_eq!(
+            paths(
+                "bash",
+                &[
+                    "+o",
+                    "posix",
+                    "-c",
+                    "if ! command -p ./run.sh; then ./pass.sh; else ./fail.sh; fi"
+                ]
+            ),
+            ["./run.sh", "./pass.sh", "./fail.sh"]
+        );
+        assert_eq!(
+            paths(
+                "cmd",
+                &[
+                    "/r",
+                    r#"if /i not "%MODE%"=="test" start "" /wait /d ci .\test.cmd"#
+                ]
+            ),
+            ["ci/test.cmd"]
+        );
+        assert_eq!(
+            paths(
+                "python3.12.exe",
+                &["--check-hash-based-pycs", "always", "check.py"]
+            ),
+            ["check.py"]
+        );
+        assert_eq!(paths("ruby3.3", &["tools/check.rb"]), ["tools/check.rb"]);
+        assert_eq!(paths("perl5.40", &["tools/check.pl"]), ["tools/check.pl"]);
+        assert_eq!(
+            paths("node", &["--experimental-loader=./loader.mjs", "check.js"]),
+            ["check.js", "./loader.mjs"]
+        );
     }
 
     /// M11-R10 AC-1 (X7): for each command line of the list — the entry scripts, whether a

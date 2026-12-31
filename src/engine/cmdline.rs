@@ -575,6 +575,66 @@ fn no_extension(p: &str) -> bool {
         .contains('.')
 }
 
+/// The command of cmd's IF follows one condition, even when its operands
+/// contain variable expansions. Never promote an operand to a command.
+fn after_cmd_if(words: &[Word], mut i: usize) -> Option<usize> {
+    while one_of(&words.get(i)?.text, &["/i", "not"]) {
+        i += 1;
+    }
+    let lhs = &words.get(i)?.text;
+    if one_of(lhs, &["exist", "defined", "errorlevel", "cmdextversion"]) || lhs.ends_with("==") {
+        Some(i + 2)
+    } else if lhs.contains("==") {
+        Some(i + 1)
+    } else {
+        let op = &words.get(i + 1)?.text;
+        if one_of(op, &["==", "equ", "neq", "lss", "leq", "gtr", "geq"]) {
+            Some(i + 3)
+        } else {
+            op.starts_with("==").then_some(i + 2)
+        }
+    }
+}
+
+/// START accepts switches on either side of an optional quoted window title.
+/// /D changes only the launched command's working directory.
+fn after_start(words: &[Word], mut i: usize, dir: &mut String) -> Option<usize> {
+    let mut title = false;
+    while let Some(w) = words.get(i) {
+        if !title && w.quoted {
+            title = true;
+        } else if !w.quoted && w.text.starts_with('/') {
+            if one_of(&w.text, &["/node", "/affinity", "/machine"]) {
+                i += 1;
+            } else if w
+                .text
+                .get(..2)
+                .is_some_and(|s| s.eq_ignore_ascii_case("/d"))
+            {
+                let d = if w.text.len() == 2 {
+                    i += 1;
+                    words.get(i)?
+                } else {
+                    w
+                };
+                let path = if w.text.len() == 2 {
+                    &d.text
+                } else {
+                    &d.text[2..]
+                };
+                if !d.literal || !relative(path) {
+                    return None;
+                }
+                *dir = join(dir, path, true)?;
+            }
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    Some(i)
+}
+
 /// What one simple command means for the reading.
 enum Step {
     Next,
@@ -615,7 +675,40 @@ fn simple(
     }
     let mut i = 0;
     let mut dotted = false;
+    let mut sure = sure;
+    let mut launch_dir = None;
     while let Some(w) = words.get(i) {
+        if w.literal && !w.quoted {
+            if shell == Shell::Sh
+                && matches!(
+                    w.text.as_str(),
+                    "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!" | "command"
+                )
+            {
+                sure = false;
+                i += 1;
+                if w.text == "command" {
+                    while words
+                        .get(i)
+                        .is_some_and(|x| matches!(x.text.as_str(), "-p" | "--"))
+                    {
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            if shell == Shell::Cmd && one_of(&w.text, &["if", "start"]) {
+                let next = if w.text.eq_ignore_ascii_case("if") {
+                    after_cmd_if(&words, i + 1)
+                } else {
+                    after_start(&words, i + 1, launch_dir.get_or_insert_with(|| cur.clone()))
+                };
+                let Some(next) = next else { return Step::Next };
+                sure = false;
+                i = next;
+                continue;
+            }
+        }
         let dot = w.literal && !w.quoted && w.text == ".";
         let prefix = (w.literal
             && !w.quoted
@@ -629,6 +722,7 @@ fn simple(
         dotted |= dot;
         i += 1;
     }
+    let cur = launch_dir.as_mut().unwrap_or(cur);
     let Some(head) = words.get(i).cloned() else {
         return Step::Next;
     };
@@ -1564,6 +1658,7 @@ mod tests {
         use Shell::*;
         assert_eq!(names("x").len(), 12);
         assert_eq!(entries("build", Cmd), names("build"));
+        assert_eq!(entries("start /wait app.exe", Cmd), names("app.exe"));
         assert_eq!(entries("npm.cmd run build", Cmd), names("npm.cmd"));
         assert!(names("npm").contains(&("npm.js".to_string(), false)));
         assert_eq!(entries("cd sub && run.bat", Cmd), names("sub/run.bat"));
@@ -1578,7 +1673,6 @@ mod tests {
             "rem build",
             "type a.txt",
             "COPY a b",
-            "start /wait app.exe",
             "setlocal",
         ] {
             assert_eq!(entries(s, Cmd), Vec::new(), "{s}");

@@ -9,8 +9,8 @@
 #      example is PRINT-ONLY: it prints what Toryo gave it and exits 0, so a run of the whole
 #      pipeline can be rehearsed with `toryo run <id> --fake-agents <script.json>` first.
 #      Toryo does not know your deploy or sync commands and this file does not guess them.
-#   3. `confirm: first` in the machine config makes the first run of a task stop and ask you before
-#      anything is deployed (`toryo resume <id>` is your yes).
+#   3. Keep the default `confirm: always` to approve each checkpoint before deploy and database sync.
+#      Inspect the commit and run `toryo resume <id>` to approve it.
 #
 # THE CONTRACT of an environment gate script
 #   Started by      the `program` and `args` of environment_gates.dbsync (e.g. powershell -NoProfile

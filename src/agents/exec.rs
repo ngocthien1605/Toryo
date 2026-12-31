@@ -206,7 +206,8 @@ pub fn run_turn_with(
         env.retain(|e, _| !e.eq_ignore_ascii_case(k));
         env.insert(k.clone(), v.clone());
     }
-    let program = PathBuf::from(crate::config::expand_vars(&profile.exe).map_err(not_started)?);
+    let program =
+        PathBuf::from(crate::config::expand_machine_vars(&profile.exe).map_err(not_started)?);
     // M13-R7: all of this runs before any process exists — a failure here is `NotStarted` too
     // (no process ran, so no budget is held)
     std::fs::create_dir_all(run_dir)

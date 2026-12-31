@@ -985,7 +985,7 @@ fn m17_ac18_candidates_run_the_check_gates_only_each_in_its_own_checkout() {
     let m = std::fs::read_to_string(&env.machine).unwrap();
     std::fs::write(
         &env.machine,
-        format!("{m}environment_gates:\n  dbsync:\n    program: {program}\n    args: {args}\n    lock: d365-env\n"),
+        format!("{m}environment_gates:\n  dbsync:\n    program: {program}\n    args: {args}\n    lock: d365-env\n    confirm: never\n"),
     )
     .unwrap();
     let org = org_rg("", ", candidates: [codex-openai, codex-openai]").replacen(

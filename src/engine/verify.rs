@@ -24,10 +24,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use super::store::TaskRow;
+use super::store::{Store, TaskRow};
 use super::task::sha256_hex;
+use super::{artifacts, attachments::is_link};
 use crate::config::{data_dir, expand_vars, Effective};
-use crate::git::{GitCmd, Loc};
+use crate::git::{GitCmd, GitDirs, Loc};
 use crate::process::env::build_env;
 use crate::process::Boundary;
 
@@ -59,9 +60,17 @@ fn stop(class: &'static str, reason: String) -> anyhow::Error {
 /// where `LOCALAPPDATA` does not exist). The machine's `verify.verify_root` replaces the
 /// repository's (review H2, M11-A2).
 pub fn verify_root(cfg: &Effective) -> PathBuf {
-    expand_vars(verify_root_setting(cfg))
+    expand_verify_root(cfg)
         .map(PathBuf::from)
         .unwrap_or_else(|_| data_dir().join("verify"))
+}
+
+/// Apply the expansion policy of the file that supplied the effective root.
+pub fn expand_verify_root(cfg: &Effective) -> Result<String> {
+    match &cfg.machine_verify.verify_root {
+        Some(root) => crate::config::expand_machine_vars(root),
+        None => expand_vars(&cfg.repo.verify.verify_root),
+    }
 }
 
 /// The `verify_root` in force, as written: the machine's, else the repository's (M11-A2).
@@ -284,19 +293,15 @@ impl Checkout {
     }
 }
 
-fn record_path(t: &TaskRow) -> PathBuf {
-    t.artifacts().join("verify-checkout.json")
-}
-
 /// M17: where one detached verify checkout lives — its folder `base` (with `build`, `cache`,
 /// `tmp`, `home`), the checkout's own folder name in it, and the run-store file that records it.
 /// The task's checkout is [`Slot::main`]; the red checkout of a red-green gate (M17-A5) and a
 /// candidate's checkout (M17-B7) are folders under it, so `task cleanup` removes them with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
-    pub base: PathBuf,
-    pub dir_name: String,
-    pub record: PathBuf,
+    pub(super) base: PathBuf,
+    dir_name: String,
+    logical: String,
 }
 
 impl Slot {
@@ -305,27 +310,21 @@ impl Slot {
         Self {
             base: verify_root(cfg).join(&t.id),
             dir_name: format!("{}.verify", t.id),
-            record: record_path(t),
+            logical: "verify-checkout".into(),
         }
     }
 
     /// M17-A5: the red checkout of `parent` — `<parent base>/red/<task>.red` (a candidate's:
     /// `<task>.c<k>.red`).
-    pub fn red(t: &TaskRow, parent: &Slot) -> Self {
+    pub fn red(parent: &Slot) -> Self {
         let stem = parent
             .dir_name
             .strip_suffix(".verify")
             .unwrap_or(&parent.dir_name);
-        let tag = parent
-            .record
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("verify-checkout")
-            .to_string();
         Self {
             base: parent.base.join("red"),
             dir_name: format!("{stem}.red"),
-            record: t.artifacts().join(format!("{tag}-red.json")),
+            logical: format!("{}-red", parent.logical),
         }
     }
 
@@ -334,7 +333,7 @@ impl Slot {
         Self {
             base: verify_root(cfg).join(&t.id).join(format!("c{k}")),
             dir_name: format!("{}.c{k}.verify", t.id),
-            record: t.artifacts().join(format!("verify-checkout-c{k}.json")),
+            logical: format!("verify-checkout-c{k}"),
         }
     }
 }
@@ -405,21 +404,65 @@ fn remove_entry(root: &Path, rel: &str) -> Result<()> {
     Ok(())
 }
 
+/// A slot is built from the frozen root and task id. Check each component below
+/// that root before creating or removing anything, including red and candidate slots.
+fn check_dirs(root: &Path, dir: &Path) -> Result<()> {
+    let suffix = dir.strip_prefix(root)?;
+    let mut path = root.to_owned();
+    for component in std::iter::once(None).chain(suffix.components().map(Some)) {
+        match component {
+            None => (),
+            Some(std::path::Component::Normal(name)) => path.push(name),
+            _ => bail!("unsafe verify directory {}", dir.display()),
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() && !is_link(&m) => (),
+            Ok(_) => bail!("unsafe verify directory {}", path.display()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+fn validate_checkout(g: &GitCmd, t: &TaskRow, co: &Checkout) -> Result<()> {
+    let dirs = GitDirs {
+        common: g.common_dir(&Loc::Discover(t.repo.clone()))?,
+        admin: co.admin.clone(),
+    };
+    dirs.validate(&co.dir)?;
+    dirs.validate_pointer(&co.dir, &co.pointer)
+}
+
+/// Replace the directory entry itself. Writing through an existing file
+/// would let a substituted symlink or hard link redirect the write.
+fn replace_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    std::io::Write::write_all(&mut std::fs::File::create_new(path)?, bytes)?;
+    Ok(())
+}
+
 /// Create the checkout once (or again, if it is gone), then reset it to `sha` for this run.
 pub fn prepare(
+    store: &Store,
     g: &GitCmd,
     t: &TaskRow,
     cfg: &Effective,
     sha: &str,
     b: Boundary,
 ) -> Result<Checkout> {
-    prepare_in(g, t, cfg, sha, b, &Slot::main(t, cfg))
+    prepare_in(store, g, t, cfg, sha, b, &Slot::main(t, cfg))
 }
 
 /// [`prepare`] in `slot` (M17: the red checkout, a candidate's checkout) — the same checks and the
 /// same boundary: the folder is proven not Low-writable, the checkout and its folders are labelled
 /// Low, and the checkout must be a clean checkout of `sha` before anything runs in it.
 pub fn prepare_in(
+    store: &Store,
     g: &GitCmd,
     t: &TaskRow,
     cfg: &Effective,
@@ -428,28 +471,37 @@ pub fn prepare_in(
     slot: &Slot,
 ) -> Result<Checkout> {
     let low = b == Boundary::LowIntegrity;
-    let rec: Option<Checkout> = std::fs::read(&slot.record)
-        .ok()
-        .and_then(|x| serde_json::from_slice(&x).ok());
-    // (R13) a recorded checkout is used while it is under the verify root in force: after a
-    // `verify_root` change (`task config --reload`) a new one is made there; the old folder is
-    // left alone
+    super::task::valid_task_id(&t.id)?;
     let base = slot.base.clone();
+    let dir = base.join(&slot.dir_name);
+    let root = verify_root(cfg);
+    if !base.starts_with(root.join(&t.id)) {
+        bail!("verify slot is outside the task directory");
+    }
+    check_dirs(&root, &dir)?;
+    // Only the hash-checked version is evidence. A legacy or forged root-level
+    // JSON file cannot supply a path, even for a red or candidate checkout.
+    let rec = artifacts::read_head(store, t, &slot.logical)?
+        .map(|(_, bytes)| serde_json::from_slice::<Checkout>(&bytes))
+        .transpose()?;
     if low {
         std::fs::create_dir_all(&base)?;
-        not_low_writable(&base, &verify_root(cfg))?;
+        not_low_writable(&base, &root)?;
     }
-    let co = match rec
-        .filter(|c| c.dir.exists() && c.admin.exists() && c.low == low && c.base == base)
-    {
-        Some(c) => c,
+    // A config reload may have moved the root. Leave the former slot alone.
+    let co = match rec.filter(|c| c.low == low && c.base == base && dir.exists()) {
+        Some(c) => {
+            if c.dir != dir {
+                bail!("unexpected verify checkout path {}", c.dir.display());
+            }
+            validate_checkout(g, t, &c)?;
+            c
+        }
         None => {
-            let dir = base.join(&slot.dir_name);
             let repo = Loc::Discover(t.repo.clone());
             let fwd = dir.display().to_string().replace('\\', "/");
             if dir.exists() {
-                let _ = g.output(&repo, false, &["worktree", "remove", "--force", &fwd]);
-                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::remove_dir_all(&dir)?;
             }
             let _ = g.output(&repo, false, &["worktree", "prune"]);
             std::fs::create_dir_all(&base)?;
@@ -475,21 +527,35 @@ pub fn prepare_in(
                 pointer,
                 low,
             };
+            validate_checkout(g, t, &c)?;
             for d in [c.build(), c.cache(), c.tmp(), c.home()] {
+                check_dirs(&c.base, &d)?;
                 std::fs::create_dir_all(&d)?;
             }
             if low {
                 label(&[c.dir.clone(), c.build(), c.cache(), c.tmp(), c.home()])
                     .map_err(|e| stop(UNAVAILABLE, format!("{UNAVAILABLE}: {e:#} (R45)")))?;
             }
-            std::fs::write(&slot.record, serde_json::to_vec_pretty(&c)?)?;
+            let bytes = serde_json::to_vec_pretty(&c)?;
+            artifacts::put(
+                store,
+                t,
+                None,
+                &slot.logical,
+                "json",
+                "verify-checkout",
+                &bytes,
+                None,
+            )?;
+            // Retain the human-readable view, but never load it as evidence.
+            replace_file(
+                &t.artifacts().join(format!("{}.json", slot.logical)),
+                &bytes,
+            )?;
             c
         }
     };
-    // a pointer rewritten by an earlier run is put back from the recorded bytes
-    if std::fs::read_to_string(co.dir.join(".git")).ok().as_deref() != Some(co.pointer.as_str()) {
-        std::fs::write(co.dir.join(".git"), &co.pointer)?;
-    }
+    replace_file(&co.dir.join(".git"), co.pointer.as_bytes())?;
     let loc = co.loc();
     g.run(&loc, false, &["checkout", "-q", "--detach", "--force", sha])?;
     let clean = cfg.repo.verify.checkout != "tracked";
@@ -1236,55 +1302,15 @@ pub fn script_hashes(files: &[String], co: &Checkout) -> BTreeMap<String, String
         .collect()
 }
 
-/// `task cleanup`: remove the checkout and its directories. Without the frozen configuration
-/// (`cfg` None, EC-12) only a recorded checkout is found.
+/// The frozen root alone authorizes deletion. All candidate and red checkouts
+/// live below the same task directory. Prune their Git entries after removal.
 pub fn cleanup(g: &GitCmd, t: &TaskRow, cfg: Option<&Effective>) -> Result<()> {
-    let rec: Option<Checkout> = std::fs::read(record_path(t))
-        .ok()
-        .and_then(|x| serde_json::from_slice(&x).ok());
-    let mut base = rec
-        .as_ref()
-        .map(|c| c.base.clone())
-        .or_else(|| cfg.map(|c| verify_root(c).join(&t.id)));
-    if let Some(c) = rec {
-        let fwd = c.dir.display().to_string().replace('\\', "/");
-        let _ = g.output(
-            &Loc::Discover(t.repo.clone()),
-            false,
-            &["worktree", "remove", "--force", &fwd],
-        );
-    }
-    // M17: the red checkouts (`<base>/red`, a candidate's `<base>/c<k>/red`) and the candidates'
-    // checkouts (`<base>/c<k>`) are under the task's verify folder: their Git entries are removed,
-    // then the folder (found through one of them when the task's own record is gone)
-    for f in std::fs::read_dir(t.artifacts())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let name = f.file_name().to_string_lossy().to_string();
-        if name.starts_with("verify-checkout-") && name.ends_with(".json") {
-            if let Some(c) = std::fs::read(f.path())
-                .ok()
-                .and_then(|x| serde_json::from_slice::<Checkout>(&x).ok())
-            {
-                let fwd = c.dir.display().to_string().replace('\\', "/");
-                let _ = g.output(
-                    &Loc::Discover(t.repo.clone()),
-                    false,
-                    &["worktree", "remove", "--force", &fwd],
-                );
-                if base.is_none() {
-                    base = c
-                        .base
-                        .ancestors()
-                        .find(|a| a.file_name().is_some_and(|n| *n == *t.id))
-                        .map(Path::to_path_buf);
-                }
-            }
-        }
-    }
-    if let Some(base) = base.filter(|b| b.exists()) {
+    let Some(cfg) = cfg else { return Ok(()) };
+    super::task::valid_task_id(&t.id)?;
+    let root = verify_root(cfg);
+    let base = root.join(&t.id);
+    check_dirs(&root, &base)?;
+    if base.try_exists()? {
         std::fs::remove_dir_all(&base).with_context(|| format!("removing {}", base.display()))?;
     }
     let _ = g.output(

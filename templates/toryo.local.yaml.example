@@ -113,6 +113,7 @@ git:
 #     program: powershell                 # Windows PowerShell 5.1; pwsh for 7
 #     args: [-NoProfile, -NonInteractive, -File, 'C:\toryo-gates\dbsync.ps1']
 #     lock: d365-env
+#     confirm: always                     # default, approve each checkpoint before deployment
 #     env:
 #       D365_PACKAGES: 'K:\AosService\PackagesLocalDirectory'
 #     secret_env:

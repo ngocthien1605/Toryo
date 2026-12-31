@@ -25,30 +25,29 @@ $ErrorActionPreference = 'Stop'
 # toryo writes UTF-8; decode piped output as UTF-8, not the OEM code page
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $toryo = (Resolve-Path (Join-Path $PSScriptRoot '..\bin\toryo.exe')).Path
-$env:TORYO_CONFIG = $Config
+$Config = (Resolve-Path -LiteralPath $Config).Path
 
 function Show-Step([string]$text) { Write-Host "`n=== $text ===" -ForegroundColor Cyan }
 
 Show-Step "0. $Task must be waiting at the final gate"
-$show = & $toryo task show $Task 2>&1 | Out-String
+$show = & $toryo --config $Config task show $Task 2>&1 | Out-String
 Write-Host $show
 if ($show -notmatch 'WaitingFinalApproval') { throw "$Task is not in WaitingFinalApproval - nothing to test" }
 
 Show-Step '1. reject the final gate -> fix cycle'
-& $toryo reject $Task --gate final --reason $Reason
+& $toryo --config $Config reject $Task --gate final --reason $Reason
 if ($LASTEXITCODE -ne 0) { throw "reject failed ($LASTEXITCODE)" }
 
 Show-Step "2. watcher: stop $DelaySeconds s after a review attempt starts"
 $job = Start-Job -ArgumentList $toryo, $Config, $Task, $DelaySeconds -ScriptBlock {
     param($t, $c, $id, $delay)
-    $env:TORYO_CONFIG = $c
     $deadline = (Get-Date).AddMinutes(30)
     while ((Get-Date) -lt $deadline) {
-        $s = & $t task show $id 2>$null | Out-String
+        $s = & $t --config $c task show $id 2>$null | Out-String
         if ($s -match "$([regex]::Escape($id))/review/\d+\s+Running") {
             Start-Sleep -Seconds $delay
             "watcher: review running -> toryo stop at $(Get-Date -Format HH:mm:ss)"
-            & $t stop $id 2>&1 | ForEach-Object { "$_" }
+            & $t --config $c stop $id 2>&1 | ForEach-Object { "$_" }
             return
         }
         Start-Sleep -Seconds 1
@@ -57,16 +56,16 @@ $job = Start-Job -ArgumentList $toryo, $Config, $Task, $DelaySeconds -ScriptBloc
 }
 
 Show-Step '3. resume: fix-1 -> checkpoint -> verify -> review (the watcher stops it)'
-& $toryo resume $Task
+& $toryo --config $Config resume $Task
 $first = $LASTEXITCODE
 $watch = Receive-Job $job -Wait -AutoRemoveJob | Out-String
 Write-Host "---- watcher output ----`n$watch"
 if ($watch -notmatch 'stopped') { Write-Warning 'the stop did not report "stopped" (see above); the review may have finished first - rerun with a smaller -DelaySeconds' }
 
 Show-Step '4. resume again: the review resumes the interrupted Claude session'
-& $toryo resume $Task
+& $toryo --config $Config resume $Task
 
 Show-Step 'result'
-& $toryo task show $Task
+& $toryo --config $Config task show $Task
 Write-Host "`nfirst resume exit code: $first"
 Write-Host "Next: check the result, then  toryo approve $Task --gate final" -ForegroundColor Green

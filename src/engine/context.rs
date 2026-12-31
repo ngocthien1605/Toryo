@@ -22,8 +22,8 @@
 //!    `<untrusted_data>` blocks in its **user prompt** ([`Assembled::data_prompt`]), never in
 //!    this context file (which becomes its system prompt).
 //!
-//! Sources 1–4 are read from the **repository checkout** (`tasks.repo`), never from the task
-//! worktree, so an agent cannot change the instructions the next agent receives.
+//! Repository sources 2–4 must resolve inside the **repository checkout** (`tasks.repo`).
+//! Personal rules, machine skills and the run store have their own trusted locations.
 //!
 //! Budget: 40 KB per role by default (`context.budget_kb.<role>`). Over budget, the loader
 //! first turns inlined task-pack files back into paths (nothing is lost: the agent can read
@@ -32,7 +32,7 @@
 //! never count against the budget: they are never in the context text.
 
 use crate::git::short;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -57,8 +57,7 @@ pub const SKILL_UNAVAILABLE: &str = super::state::EscalationClass::SkillUnavaila
 /// M11-R5: with its skills (never trimmed) and TASK.md / PLAN.md (never trimmed to make room
 /// for them) the context does not fit its budget.
 pub const CONTEXT_OVER_BUDGET: &str = super::state::EscalationClass::ContextOverBudget.as_str();
-/// M12-10 (X22): a context file (instructions, culture, policy, `AGENTS.md`, `CLAUDE.md`, the
-/// global context, a task-pack file) exists and is not UTF-8 — the turn is not started.
+/// An unreadable context file or a repository source outside the checkout blocks the turn.
 pub const CONTEXT_UNREADABLE: &str = super::state::EscalationClass::ContextUnreadable.as_str();
 
 /// Whether a task-pack file (by its label) is trusted (R61). A file added to the pack later is
@@ -182,7 +181,7 @@ pub struct Assembled {
     pub sources: Vec<Source>,
     /// Sources that were looked for and not found (logged, not an error).
     pub skipped: Vec<String>,
-    /// M12-10 (X22): sources that exist and are not UTF-8 — each reason names the file. The
+    /// Refused context sources, each with the file name and reason. The
     /// turn does not start: `context_unreadable`, a machine stop (no turn, no cycle).
     #[serde(skip)]
     pub unreadable: Vec<String>,
@@ -246,12 +245,57 @@ struct Part {
     untrusted: bool,
 }
 
+/// Resolve a repository context source before opening it. Check both the supplied
+/// path and its target, including links and junctions in intermediate directories.
+fn repo_context_path(repo: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let outside = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "context source is outside the repository {}",
+                repo.display()
+            ),
+        )
+    };
+    let relative = path.strip_prefix(repo).map_err(|_| outside())?;
+    if relative.components().any(|c| c == Component::ParentDir) {
+        return Err(outside());
+    }
+    let resolved = path.canonicalize()?;
+    if !resolved.starts_with(repo.canonicalize()?) {
+        return Err(outside());
+    }
+    Ok(resolved)
+}
+
+/// Read the checked target, refusing a final component replaced with a link or
+/// special file between resolution and open. Skills use the same check as policy.
+pub(crate) fn read_repo_context(repo: &Path, path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let resolved = repo_context_path(repo, path)?;
+    let mut file = super::attachments::open_no_follow(&resolved)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || super::attachments::is_link(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected a regular context file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// M12-10: a missing file is `Ok(None)` (skipped and reported); a file that is not UTF-8 is
 /// `Err` with its name — never lossy text. A byte-order mark is ignored. R23-05: only a file
 /// that is not there is missing — one that is there and cannot be read (denied, in use, a
 /// folder of that name) is `Err` too, so its rules are never left out of a turn unseen.
-fn read(p: &Path) -> std::result::Result<Option<String>, String> {
-    match std::fs::read(p) {
+fn read(p: &Path, repo: Option<&Path>) -> std::result::Result<Option<String>, String> {
+    let bytes = match repo {
+        Some(root) => read_repo_context(root, p),
+        None => std::fs::read(p),
+    };
+    match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{}: cannot be read: {e}", p.display())),
         Ok(b) => crate::textfile::decode(p, &b)
@@ -264,33 +308,57 @@ fn disp(p: &Path) -> String {
     p.display().to_string()
 }
 
+/// Check the directory before enumerating it. Each file is checked again when read.
+fn policy_files(repo: &Path, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let entries = match repo_context_path(repo, dir).and_then(std::fs::read_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let path = dir.join(entry?.file_name());
+        if path.extension().is_some_and(|x| x == "md") && path.metadata()?.is_file() {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 /// Assemble the context (no I/O besides reading the sources).
 pub fn assemble(req: &Request) -> Result<Assembled> {
     let mut parts: Vec<Part> = Vec::new();
     let mut skipped = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
-    let mut add = |n: u8,
-                   label: &str,
-                   path: &Path,
-                   heading: String,
-                   rank: Option<u32>,
-                   skipped: &mut Vec<String>| match read(path) {
-        Err(why) => unreadable.push(why),
-        Ok(Some(body)) => parts.push(Part {
-            n,
-            label: label.to_string(),
-            path: path.to_path_buf(),
-            heading,
-            original: body.len(),
-            sha256: sha256_hex(body.as_bytes()),
-            body,
-            rank,
-            path_only: false,
-            truncated: false,
-            untrusted: false,
-        }),
-        Ok(None) => skipped.push(format!("{n}: {}", disp(path))),
-    };
+    let pol = req.repo.join(".toryo").join("context");
+    let policy = policy_files(&req.repo, &pol);
+    if let Err(e) = &policy {
+        unreadable.push(format!("{}: {e}", pol.display()));
+    }
+    let mut add =
+        |n: u8,
+         label: &str,
+         path: &Path,
+         heading: String,
+         rank: Option<u32>,
+         skipped: &mut Vec<String>| match read(path, (n != 1).then_some(&req.repo)) {
+            Err(why) => unreadable.push(why),
+            Ok(Some(body)) => parts.push(Part {
+                n,
+                label: label.to_string(),
+                path: path.to_path_buf(),
+                heading,
+                original: body.len(),
+                sha256: sha256_hex(body.as_bytes()),
+                body,
+                rank,
+                path_only: false,
+                truncated: false,
+                untrusted: false,
+            }),
+            Ok(None) => skipped.push(format!("{n}: {}", disp(path))),
+        };
     // trim ranks: task-pack inline → path (10+), global (100), CLAUDE.md (110), AGENTS.md (120),
     // must-inline task pack (200+)
     if let Some(g) = &req.global {
@@ -323,20 +391,10 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
             &mut skipped,
         );
     }
-    let pol = req.repo.join(".toryo").join("context");
-    let mut policy: Vec<PathBuf> = std::fs::read_dir(&pol)
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path())
-                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "md"))
-                .collect()
-        })
-        .unwrap_or_default();
-    policy.sort();
-    if policy.is_empty() {
+    if policy.as_ref().is_ok_and(Vec::is_empty) {
         skipped.push(format!("3: {}", disp(&pol.join("*.md"))));
     }
-    for p in &policy {
+    for p in policy.iter().flatten() {
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -401,7 +459,7 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
     }
     // M11-C1: the role's instructions.md is added after the built-in rules, never instead
     if let Some((rel, path)) = req.team.as_ref().and_then(|t| t.instructions.as_ref()) {
-        match read(path) {
+        match read(path, Some(&req.repo)) {
             Err(why) => unreadable.push(why),
             Ok(Some(body)) => parts.push(Part {
                 n: 4,
@@ -465,7 +523,7 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
     let mut data = Vec::new();
     let mut data_sources = Vec::new();
     for (i, (label, path)) in req.pack.iter().enumerate() {
-        let body = match read(path) {
+        let body = match read(path, None) {
             Ok(Some(body)) => body,
             Ok(None) => {
                 skipped.push(format!("5: {} ({})", label, disp(path)));
@@ -971,6 +1029,11 @@ pub fn describe(a: &Assembled) -> String {
     for k in &a.skipped {
         s.push_str(&format!("  (skipped, not found) {k}\n"));
     }
+    for reason in &a.unreadable {
+        s.push_str(&format!(
+            "  !! the turn would not start: {CONTEXT_UNREADABLE} ({reason})\n"
+        ));
+    }
     for w in &a.warnings {
         s.push_str(&format!("  !! {w}\n"));
     }
@@ -1025,6 +1088,106 @@ mod tests {
             }),
             ..req(repo, kind, role)
         }
+    }
+
+    #[test]
+    fn a_missing_policy_directory_is_optional_but_an_unlistable_one_blocks_the_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let r = req(d.path(), ProfileKind::Codex, Role::Planner);
+        let dir = d.path().join(".toryo").join("context");
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        let missing = assemble(&r).unwrap();
+        assert!(missing.unreadable.is_empty());
+        assert!(missing.skipped.iter().any(|s| s.starts_with("3: ")));
+
+        // A regular file in the directory's place makes read_dir fail even as root.
+        std::fs::write(&dir, "not a directory").unwrap();
+        let blocked = assemble(&r).unwrap();
+        assert!(blocked.unreadable.iter().any(|e| e.contains(&disp(&dir))));
+        assert!(describe(&blocked).contains(CONTEXT_UNREADABLE));
+        assert!(!blocked.skipped.iter().any(|s| s.starts_with("3: ")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_entry_with_unreadable_metadata_blocks_the_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(".toryo/context");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("loop.md", dir.join("loop.md")).unwrap();
+        let c = assemble(&req(d.path(), ProfileKind::Claude, Role::Planner)).unwrap();
+        assert!(c.unreadable.iter().any(|e| e.contains(&disp(&dir))));
+    }
+
+    #[test]
+    fn team_context_rejects_parent_traversal_and_absolute_paths_outside_the_repo() {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let outside = d.path().join("repo-other.md");
+        std::fs::write(&outside, "EXTERNAL-CONTENT").unwrap();
+        std::fs::create_dir(&repo).unwrap();
+        let mut r = team_req(&repo, ProfileKind::Claude, Role::Planner);
+        let team = r.team.as_mut().unwrap();
+        team.culture = Some(("../repo-other.md".into(), repo.join("../repo-other.md")));
+        team.instructions = Some(("instructions.md".into(), outside));
+        let c = assemble(&r).unwrap();
+        assert_eq!(c.unreadable.len(), 2, "{:?}", c.unreadable);
+        assert!(c
+            .unreadable
+            .iter()
+            .all(|e| e.contains("outside the repository")));
+        assert!(!c.text.contains("EXTERNAL-CONTENT"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn context_checks_file_and_directory_links_but_allows_external_personal_and_task_files() {
+        use std::os::unix::fs::symlink;
+        let d = setup();
+        let repo = d.path();
+        let external = tempfile::tempdir().unwrap();
+        let secret = external.path().join("private.md");
+        std::fs::write(&secret, "EXTERNAL-CONTENT").unwrap();
+        let mut r = req(repo, ProfileKind::Claude, Role::Planner);
+        std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
+        symlink(&secret, repo.join("AGENTS.md")).unwrap();
+        symlink(&secret, repo.join(".toryo/context/leak.md")).unwrap();
+        symlink(external.path(), repo.join(".toryo/roles")).unwrap();
+        std::fs::write(external.path().join("planner.md"), "EXTERNAL-ROLE").unwrap();
+        symlink("CLAUDE.md", repo.join("local.md")).unwrap();
+        r.global = Some(external.path().join("global.md"));
+        std::fs::write(r.global.as_ref().unwrap(), "PERSONAL-RULES").unwrap();
+        let task = external.path().join("TASK.md");
+        std::fs::write(&task, "TASK-CONTENT").unwrap();
+        r.pack.push(("TASK.md".into(), task));
+        let c = assemble(&r).unwrap();
+        assert_eq!(c.unreadable.len(), 3, "{:?}", c.unreadable);
+        assert!(!c.text.contains("EXTERNAL-"));
+        assert!(c.text.contains("PERSONAL-RULES") && c.text.contains("TASK-CONTENT"));
+
+        std::fs::rename(repo.join(".toryo/context"), repo.join("policies")).unwrap();
+        symlink(external.path(), repo.join(".toryo/context")).unwrap();
+        std::fs::remove_file(repo.join("AGENTS.md")).unwrap();
+        symlink("local.md", repo.join("AGENTS.md")).unwrap();
+        let c = assemble(&r).unwrap();
+        assert!(c.unreadable.iter().any(|e| e.contains(".toryo/context")));
+        assert!(c.sources.iter().any(|s| s.label == "AGENTS.md"));
+        assert!(!c.text.contains("EXTERNAL-"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_skill_cannot_follow_a_link_outside_the_checkout() {
+        let d = tempfile::tempdir().unwrap();
+        let machine = tempfile::tempdir().unwrap();
+        let skills = d.path().join(".toryo/skills");
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::create_dir(machine.path().join("build")).unwrap();
+        std::fs::write(machine.path().join("build/SKILL.md"), "machine skill").unwrap();
+        let resolve = || crate::team::resolve_skill("build", d.path(), Some(machine.path()));
+        assert_eq!(resolve().unwrap().origin, crate::team::SkillOrigin::Machine);
+        std::os::unix::fs::symlink(machine.path().join("build"), skills.join("build")).unwrap();
+        assert!(resolve().unwrap_err().contains("outside the repository"));
     }
 
     /// R23-05 (review 2026-10-23 C4): a context source that is there but cannot be read — here

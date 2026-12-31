@@ -33,6 +33,29 @@ fn set_project_key(env: &Env, line: &str) {
     .unwrap();
 }
 
+#[test]
+fn task_create_rejects_a_secret_in_the_repository_worktrees_root() {
+    let env = setup("codex-openai");
+    let yaml = std::fs::read_to_string(&env.config).unwrap();
+    let worktrees = env
+        .root
+        .join("wts")
+        .display()
+        .to_string()
+        .replace('\\', "/");
+    std::fs::write(&env.config, yaml.replace(&worktrees, "%SECRET_VAR%")).unwrap();
+    let value = env.root.join("private-value");
+    let (code, err) = toryo(
+        &env,
+        &["task", "create", "--file", "TASK.md", "--id", "PRIVATE"],
+        &[("SECRET_VAR", value.to_str().unwrap())],
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("%SECRET_VAR% is not allowed"), "{err}");
+    assert!(!err.contains("private-value"));
+    assert!(!value.exists());
+}
+
 /// AC-1: `project.base_branch: main` with `feature/wip` checked out — the task branches from
 /// `main`, says so, and notes that another branch is checked out. (Was: it branched from the
 /// feature commit; the key was read nowhere.)
@@ -288,6 +311,54 @@ fn m12_10_task_md_with_a_bom_has_the_right_id_and_utf16_is_refused() {
         err.contains("utf16.md") && err.contains("is not UTF-8") && err.contains("UTF-16"),
         "{err}"
     );
+}
+
+#[test]
+fn a_linked_policy_directory_outside_the_checkout_blocks_the_turn() {
+    let env = setup("codex-openai");
+    create(&env, "LINK-1");
+    let outside = env.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("private.md"), "outside-content").unwrap();
+    let link = env.repo.join(".toryo/context");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(&outside)
+        .status()
+        .unwrap()
+        .success());
+
+    let preview = command(&env, &["context", "show", "LINK-1", "--stage", "plan"], &[])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&preview.stderr).contains("outside the repository"));
+    assert!(!String::from_utf8_lossy(&preview.stdout).contains("outside-content"));
+
+    let agents = script(
+        &env,
+        "link.json",
+        serde_json::json!({"planner": [turn(vec![plan()])]}),
+    );
+    let (_, err) = toryo(&env, &["run", "LINK-1", "--fake-agents", &agents], &[]);
+    let t = task(&env, "LINK-1");
+    assert_eq!(
+        t.machine.reason_class(),
+        Some("context_unreadable"),
+        "{err}"
+    );
+    assert!(t
+        .machine
+        .reason()
+        .unwrap()
+        .contains("outside the repository"));
+    assert!(attempts(&env, "LINK-1")
+        .iter()
+        .all(|a| a.context_sha256.is_none()));
 }
 
 /// AC-3 at turn time: a Shift-JIS `AGENTS.md` is a machine stop (`context_unreadable`) before

@@ -19,7 +19,7 @@ use super::codex::CodexLaunch;
 use super::events::{terminal_events, LiveEvents};
 use super::exec::{run_turn_with, NotStarted, TurnOpts};
 use super::TurnOutcome;
-use crate::config::{expand_vars, Effective, Profile, ProfileKind};
+use crate::config::{expand_machine_vars, Effective, Profile, ProfileKind};
 use crate::domain::{
     AgentEvent, AgentHealth, ErrorClass, OpenSession, Role, TokenUsage, Tri, TurnInput,
     UsageCapabilities,
@@ -95,7 +95,7 @@ impl AgentAdapter for CliAdapter {
     }
 
     async fn health(&self) -> Result<AgentHealth> {
-        let exe = expand_vars(&self.profile.exe)?;
+        let exe = expand_machine_vars(&self.profile.exe)?;
         let exe2 = exe.clone();
         let out = tokio::task::spawn_blocking(move || {
             std::process::Command::new(&exe2).arg("--version").output()
@@ -141,7 +141,7 @@ struct Launch {
 
 impl CliSession {
     fn build(&self, prompt: &str, attachments: &[PathBuf]) -> Result<Launch> {
-        let exe = PathBuf::from(expand_vars(&self.profile.exe)?);
+        let exe = PathBuf::from(expand_machine_vars(&self.profile.exe)?);
         let model = self
             .req
             .model

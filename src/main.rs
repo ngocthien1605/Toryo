@@ -386,6 +386,7 @@ fn run(cli: Cli) -> Result<i32> {
                 *json,
                 &config_source(&cli),
                 variable.as_deref(),
+                *claude_mode,
             )?;
             if !failed.is_empty() {
                 toryo::errln!("canaries that did not pass: {}", failed.join(", "));

@@ -271,7 +271,7 @@ impl<'a> Engine<'a> {
     /// failure, or a stop request (Ctrl+C), takes back every one made and the record, so the next
     /// `resume` starts the fan-out again; a crash leaves the record, and what is at a recorded place
     /// that was not marked made is this task's and is taken back before it is made again.
-    fn create_candidates(&self, t: &TaskRow, fan: &FanoutRow) -> Result<Flow> {
+    fn create_candidates(&mut self, t: &TaskRow, fan: &FanoutRow) -> Result<Flow> {
         let rows = self.candidate_rows()?;
         let made = (|| -> Result<bool> {
             for c in rows.iter().filter(|c| !c.created) {
@@ -330,6 +330,13 @@ impl<'a> Engine<'a> {
         // each candidate's own protected baseline, before any agent runs in it (R35)
         let rows = self.candidate_rows()?;
         for c in &rows {
+            crate::engine::task::record_worktree(
+                self.store,
+                t,
+                &mut self.g,
+                &c.worktree,
+                &format!("worktree-git-c{}", c.k),
+            )?;
             let scan = protect::scan(&self.g, &c.worktree, &self.protect)?;
             let m = protect::manifest_of(scan, &format!("candidate {} made", cand::id(c.k)));
             self.put_task(
@@ -1102,6 +1109,15 @@ impl<'a> Engine<'a> {
             false,
         )?;
         crash_point("fanout:after_checkpoint");
+        if let Some(reason) = crate::engine::recovery::check_fresh_commit(
+            &wt,
+            &self.protect,
+            &c.branch,
+            Some(&t.base_commit),
+            &sha,
+        )? {
+            return self.disqualify(c, "policy_violation", &reason);
+        }
         self.candidate_checkpointed(c, &sha, false)
     }
 
@@ -1197,7 +1213,7 @@ impl<'a> Engine<'a> {
         }
         let slot = verify::Slot::candidate(t, &self.cfg, c.k);
         let prepared = verify::boundary(&self.cfg).and_then(|b| {
-            verify::prepare_in(&self.g, t, &self.cfg, &head, b, &slot).map(|co| (b, co))
+            verify::prepare_in(self.store, &self.g, t, &self.cfg, &head, b, &slot).map(|co| (b, co))
         });
         let (b, co) = match prepared {
             Ok(x) => x,

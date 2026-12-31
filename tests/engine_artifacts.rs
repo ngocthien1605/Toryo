@@ -489,3 +489,98 @@ exit 0
         }
     }
 }
+
+#[test]
+fn verify_rechecks_registered_paths_and_integrity_before_cleaning() {
+    use toryo::engine::{task, verify};
+    let env = setup("codex-openai");
+    create(&env, "V-PIN");
+    let t = task(&env, "V-PIN");
+    let cfg = task::frozen_config(&t).unwrap();
+    let g = task::task_git(&cfg, &t.repo).unwrap();
+    let st = db(&env);
+    let prepare = || {
+        verify::prepare(
+            &st,
+            &g,
+            &t,
+            &cfg,
+            &t.base_commit,
+            toryo::process::Boundary::None,
+        )
+    };
+    let co = prepare().unwrap();
+    let marker = co.dir.join("precious.txt");
+    std::fs::write(&marker, "keep").unwrap();
+    let (version, bytes) = artifacts::read_head(&st, &t, "verify-checkout")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        bytes,
+        std::fs::read(t.artifacts().join("verify-checkout.json")).unwrap()
+    );
+    std::fs::write(&version.path, b"{}").unwrap();
+    assert!(prepare()
+        .unwrap_err()
+        .to_string()
+        .contains("artifact_tampered"));
+    std::fs::write(&version.path, &bytes).unwrap();
+    // Even a correctly registered record cannot select another linked
+    // worktree in this repository, or use its admin dir with our checkout.
+    let mut forged = co.clone();
+    forged.pointer = std::fs::read_to_string(t.worktree.join(".git")).unwrap();
+    forged.admin = git(&t.worktree, &["rev-parse", "--absolute-git-dir"])
+        .trim()
+        .into();
+    for dir in [&co.dir, &t.worktree] {
+        forged.dir = dir.clone();
+        artifacts::put(
+            &st,
+            &t,
+            None,
+            "verify-checkout",
+            "json",
+            "verify-checkout",
+            &serde_json::to_vec(&forged).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert!(prepare().is_err());
+        assert!(marker.exists());
+    }
+    assert_eq!(
+        git(&t.worktree, &["symbolic-ref", "--short", "HEAD"]).trim(),
+        t.branch
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_refuses_a_symlink_in_place_of_the_task_directory() {
+    use toryo::engine::{task, verify};
+    let env = setup("codex-openai");
+    create(&env, "V-LINK");
+    let t = task(&env, "V-LINK");
+    let cfg = task::frozen_config(&t).unwrap();
+    let g = task::task_git(&cfg, &t.repo).unwrap();
+    let slot = verify::Slot::main(&t, &cfg);
+    let root = verify::verify_root(&cfg);
+    std::fs::create_dir_all(&root).unwrap();
+    let victim = env.root.join("victim");
+    let marker = victim.join("V-LINK.verify/precious.txt");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "keep").unwrap();
+    std::os::unix::fs::symlink(&victim, root.join(&t.id)).unwrap();
+    assert!(verify::prepare_in(
+        &db(&env),
+        &g,
+        &t,
+        &cfg,
+        &t.base_commit,
+        toryo::process::Boundary::None,
+        &slot
+    )
+    .is_err());
+    assert!(verify::cleanup(&g, &t, Some(&cfg)).is_err());
+    assert!(marker.exists());
+}

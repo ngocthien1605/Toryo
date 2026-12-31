@@ -741,7 +741,7 @@ mod engine {
     // ── EC-20 (was probe_engine_core::f2_nested_repo_blocks_recovery) ───────────────
 
     #[test]
-    fn ec20_nested_repo_no_longer_blocks_recovery() {
+    fn ec20_nested_repo_is_preserved_but_blocks_a_recovery_commit() {
         let env = setup("codex-openai");
         create(&env, "F-2");
         kill_during_implement(
@@ -785,27 +785,20 @@ mod engine {
             ],
             &[],
         );
-        assert_eq!(code, 0, "{err}");
+        assert_ne!(code, 0, "{err}");
         let t = task(&env, "F-2");
-        assert_eq!(t.state, St::Completed, "{err}");
-        let a = attempts(&env, "F-2")
-            .into_iter()
-            .find(|a| a.id == "F-2/implement/1")
-            .unwrap();
-        assert_eq!(a.status, AttemptStatus::Interrupted);
-        let m = the_snapshot(&env, "F-2", "F-2/implement/1");
-        let e = m.entries.iter().find(|e| e.path == "vendor/lib").unwrap();
-        assert_eq!(
-            (e.kind.as_str(), e.file_type.as_deref(), e.has_copy()),
-            ("untracked", Some(snapshot::NESTED_REPO), false)
-        );
-        // the recovery checkpoint records the nested repository as a gitlink, like any
-        // checkpoint would
-        let tree = git(&t.worktree, &["ls-tree", "HEAD", "vendor/lib"]);
+        assert_eq!(t.state, St::Escalated, "{err}");
+        let reason = t.machine.reason().unwrap();
         assert!(
-            tree.starts_with("160000 commit") && tree.contains(&nested_head),
-            "{tree}"
+            reason.starts_with("protected_config_changed") && reason.contains("vendor/lib/.git"),
+            "{reason}"
         );
+        assert_eq!(git(&w, &["rev-parse", "HEAD"]).trim(), t.base_commit);
+        assert_eq!(git(&lib, &["rev-parse", "HEAD"]).trim(), nested_head);
+        assert!(git(&w, &["ls-tree", "HEAD", "vendor/lib"]).is_empty());
+        assert!(attempts(&env, "F-2")
+            .iter()
+            .all(|a| a.partial_commit.is_none()));
         assert!(lib.join("x.txt").exists());
     }
 }

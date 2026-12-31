@@ -610,8 +610,15 @@ fn a_tracked_checkout_starts_every_run_without_the_build_output_entries() {
     assert_eq!(cfg.build_entries.len(), 1, "{:?}", cfg.build_entries);
     let g = toryo::engine::task::task_git(&cfg, &t.repo).unwrap();
     let prepare = || {
-        toryo::engine::verify::prepare(&g, &t, &cfg, &t.base_commit, toryo::process::Boundary::None)
-            .unwrap()
+        toryo::engine::verify::prepare(
+            &db(&env),
+            &g,
+            &t,
+            &cfg,
+            &t.base_commit,
+            toryo::process::Boundary::None,
+        )
+        .unwrap()
     };
     let co = prepare();
     // a gate of an earlier run built the entry; another ignored file is there too

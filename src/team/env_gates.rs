@@ -113,7 +113,7 @@ pub(super) fn expand_env_gate(
 ) -> EnvGate {
     // M11-R12: expand once; a `%NAME%` that survives (because a variable's value contained it)
     // is a load problem — it is never expanded again
-    let mut one = |key: String, s: &str| match crate::config::expand_vars(s) {
+    let mut one = |key: String, s: &str| match crate::config::expand_machine_vars(s) {
         Ok(v) => match crate::config::residual_var(&v) {
             Some(var) => {
                 problems.push(format!(

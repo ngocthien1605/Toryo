@@ -166,6 +166,11 @@ overrides. A repository file that defines `profiles:` or `toolchains:` does not 
 (a byte-order mark is ignored; anything else is refused by name). Keys that are accepted but do nothing in this
 version are announced by `config show`, `doctor` and `task create`.
 
+Where repository settings expand `%NAME%`, only directory variables are allowed. The list is `USERPROFILE`, `HOME`,
+`LOCALAPPDATA`, `APPDATA`, `PROGRAMDATA`, `TEMP`, `TMP`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramW6432`, `SystemRoot`
+and `XDG_DATA_HOME`. Repository context files, including skills, must resolve inside the checkout. Links to files or
+directories outside it are refused. Personal context and machine skills can still live outside the repository.
+
 A task runs on the configuration **frozen** at `task create`; after you change a file, `toryo task config <ID> --reload`
 (and then `toryo resume <ID>`) brings the task along.
 
@@ -220,12 +225,13 @@ run on the checkpoint commit, stop at the first failure, and the exit code decid
 - **`kind: environment`** is only *declared* in the repository (`timeout`, `if_missing: error | skip`); its command is
   `environment_gates.<name>` in the machine config (`program`, `args`, `lock`, `env`, `secret_env`, `confirm`). It runs
   with your normal rights, in an empty working directory, from a **byte-exact export** of the checkpoint commit, under a
-  machine-wide lock (one deploy per lock at a time). `confirm: never | first | always` asks you **before** the deploy
-  (`first`: once per task — its later checkpoints deploy without a question; `always`: before the deploy of every
-  checkpoint; after a `task config --reload` that changed the configuration you are asked again);
-  a plain `toryo resume <ID>` is the yes. To say no: `toryo resume <ID> --note "…"` (the implementer gets your note; one
-  fix cycle) or `toryo task cleanup <ID>` (gives the task up). Toryo records which task and commit each lock's
-  environment holds (`toryo status`).
+  machine-wide lock (one deploy per lock at a time). **`confirm: always` is the default.** Deploys and database syncs
+  require approval for each checkpoint commit. Set `confirm: first` to approve once per task or `confirm: never` to
+  disable the prompt. A reload that changes the frozen configuration invalidates prior approvals. Approve with
+  `toryo resume <ID>` alone. `--yes` cannot approve a deploy.
+  To say no: `toryo resume <ID> --note "…"` (the implementer gets your note and uses one fix cycle) or
+  `toryo task cleanup <ID>` (gives the task up). Toryo records which task and commit each lock's environment holds
+  (`toryo status`).
 - **Output.** The redacted output of a gate is written to `<run store>\gate-logs\` — the same bounded text the result
   holds: the first 1 MB and the last 8 MB, cut on line boundaries, with one line where output was dropped (not the whole
   of a longer output). A long-running gate prints a line every minute, and the failure line names the log. Text is
@@ -346,8 +352,8 @@ In plain words, so that "Low integrity" is not read as "sandbox":
   one file, or list its helpers under `policy.protected_paths` and the role's `never:`.
 - An **environment gate's** command comes only from the machine config and it reads a byte-exact export of the commit —
   not the checkout the check gates used. That guards your own script: a contract, not a boundary.
-- What is deployed is **still agent-written** and runs in your environment **before the review and before the final
-  approval**, unless `confirm` is `first` or `always`.
+- Environment gates run agent-written code **before review and final approval**. Inspect each checkpoint before
+  confirming its deployment. The default `confirm: always` gives you that opportunity for every new commit.
 - The last 40 lines of a gate's output go to the model vendors (as the implementer's fix feedback), and only `secret_env`
   values are redacted. Print no connection string, key or token.
 - **Red-green** runs agent-written test code twice — on the checkpoint and on the red commit (the base with the task's

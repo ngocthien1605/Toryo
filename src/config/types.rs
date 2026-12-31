@@ -602,23 +602,19 @@ pub struct MachineConfig {
 }
 
 /// `environment_gates.<name>.confirm` (M12-07, X17): does the gate ask the owner before it
-/// deploys? `never` (the default, as before), `first` (once per task) or `always` (once per
-/// checkpoint commit). The question is a machine stop before any gate runs; a plain `toryo
+/// deploys? `always` (default, once per checkpoint commit), `first` (once per task) or
+/// `never` (explicit opt-out). The question is a machine stop before any gate runs; a plain `toryo
 /// resume` is the "yes".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confirm {
-    #[default]
     Never,
     First,
+    #[default]
     Always,
 }
 
 impl Confirm {
-    pub fn is_never(&self) -> bool {
-        *self == Confirm::Never
-    }
-
     pub fn as_str(&self) -> &'static str {
         match self {
             Confirm::Never => "never",
@@ -648,9 +644,8 @@ pub struct EnvGate {
     /// `credman:<target>` or `env:<VAR>` references, resolved when the gate runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_env: BTreeMap<String, String>,
-    /// M12-07 (X17): ask the owner before it deploys. Left out of the frozen configuration when
-    /// `never`, so an existing configuration keeps its hash.
-    #[serde(default, skip_serializing_if = "Confirm::is_never")]
+    /// Freeze even an explicit `never`. Missing fields in older snapshots require approval.
+    #[serde(default)]
     pub confirm: Confirm,
 }
 
