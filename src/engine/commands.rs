@@ -5,12 +5,12 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::engine::flight::{EngineEvent, Recorder};
 use crate::engine::lock::TaskLock;
 use crate::engine::recovery::Recovery;
-use crate::engine::runner::{next_action, task_policy, RunEnd};
+use crate::engine::runner::{next_action, stored_policy, RunEnd};
 use crate::engine::store::{self, Store, TaskRow};
 use crate::engine::task::{self, frozen_config};
 use crate::engine::views::{self, TaskFacts};
@@ -176,15 +176,29 @@ pub fn cleanup_confined(t: &TaskRow, cfg: Option<&crate::config::Effective>) -> 
     Ok(())
 }
 
+/// Cleanup without force must report a damaged or redirected worktree even
+/// when the pinned Git directory still lets Toryo inspect the original index.
+fn uncommitted(g: &crate::git::GitCmd, wt: &std::path::Path) -> Result<usize> {
+    let dirs = g
+        .worktrees
+        .get(wt)
+        .context("missing worktree Git directories")?;
+    let pointer = wt.join(".git");
+    let m = std::fs::symlink_metadata(&pointer)?;
+    if !m.is_file() || super::attachments::is_link(&m) {
+        bail!("invalid Git pointer {}", pointer.display());
+    }
+    dirs.validate_pointer(wt, &std::fs::read_to_string(&pointer)?)?;
+    Ok(super::worktree::Worktree::new(g, wt).changed()?.len())
+}
+
 /// M12-12 (a): what `task cleanup` would delete that exists nowhere else — uncommitted changes
 /// in the worktree and the partial snapshots of the run store (the branch is kept). Empty: a
 /// clean worktree and no snapshot. `Err`: Git could not say what the worktree holds (M13-07).
 pub fn cleanup_would_lose(g: &crate::git::GitCmd, t: &TaskRow) -> Result<Vec<String>> {
     let mut lost = Vec::new();
     if t.worktree.exists() {
-        let n = crate::engine::worktree::Worktree::new(g, &t.worktree)
-            .changed()?
-            .len();
+        let n = uncommitted(g, &t.worktree)?;
         if n > 0 {
             lost.push(format!(
                 "{n} uncommitted change(s) in the worktree {}",
@@ -249,9 +263,7 @@ pub fn candidates_would_lose(
 ) -> Result<Vec<String>> {
     let mut lost = Vec::new();
     for c in rows.iter().filter(|c| c.worktree.exists()) {
-        let n = crate::engine::worktree::Worktree::new(g, &c.worktree)
-            .changed()?
-            .len();
+        let n = uncommitted(g, &c.worktree)?;
         if n > 0 {
             lost.push(format!(
                 "{n} uncommitted change(s) in the worktree {} of candidate c{}",
@@ -310,7 +322,7 @@ pub struct ResumeArgs {
 /// change is still there and not accepted.
 pub fn resume_protected(st: &Store, t: &TaskRow, accept: &[String]) -> Result<bool> {
     let cfg = frozen_config(t)?;
-    let (g, protect, _) = task_policy(t, &cfg)?;
+    let (g, protect, _) = stored_policy(st, t, &cfg)?;
     let mut c = crate::engine::protect::check(st, t, &g, &protect)?;
     let bad: Vec<&crate::engine::protect::Change> = c
         .changes
@@ -430,7 +442,7 @@ pub fn resume_before_drive(
         return resume_protected(st, t, &r.accept_protected);
     } else if r.discard_partial || r.keep_partial {
         let cfg = frozen_config(t)?;
-        let (g, protect, _) = task_policy(t, &cfg)?;
+        let (g, protect, _) = stored_policy(st, t, &cfg)?;
         let rec = Recovery {
             store: st,
             g: &g,

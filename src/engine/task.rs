@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 
+use super::artifacts;
 use super::state::Machine;
 use super::store::{self, NewTask, Store, TaskRow};
-use super::worktree::Worktree;
 use crate::config::{data_dir, expand_vars, BuildEntry, Effective};
-use crate::git::{default_gitcmd, GitCmd, Loc};
+use crate::git::{default_gitcmd, GitCmd, GitDirs, Loc};
 
 pub struct CreateArgs {
     pub base: Option<String>,
@@ -299,6 +299,68 @@ pub fn task_git(cfg: &Effective, repo: &Path) -> Result<GitCmd> {
         );
     }
     Ok(g)
+}
+
+/// Record the Git locations before the first untrusted turn. No mutable view
+/// of this artifact is used to select a repository.
+pub(super) fn record_worktree(
+    store: &Store,
+    t: &TaskRow,
+    g: &mut GitCmd,
+    wt: &Path,
+    logical: &str,
+) -> Result<()> {
+    let dirs = GitDirs::discover(g, &Loc::Discover(wt.into()), &Loc::Discover(t.repo.clone()))?;
+    dirs.validate(wt)?;
+    artifacts::put(
+        store,
+        t,
+        None,
+        logical,
+        "json",
+        "worktree-git",
+        &serde_json::to_vec(&dirs)?,
+        None,
+    )?;
+    g.worktrees.insert(wt.into(), dirs);
+    Ok(())
+}
+
+/// On restart, never rediscover the repository through a writable .git file.
+/// For older tasks, identify the linked worktree from the repository side.
+pub fn pin_worktrees(store: &Store, t: &TaskRow, g: &mut GitCmd) -> Result<()> {
+    let mut pin = |wt: &Path, logical: &str| -> Result<()> {
+        let dirs = match artifacts::read_head(store, t, logical)? {
+            Some((_, bytes)) => serde_json::from_slice::<GitDirs>(&bytes)?,
+            None => {
+                let common = g.common_dir(&Loc::Discover(t.repo.clone()))?;
+                let mut matches = Vec::new();
+                for e in std::fs::read_dir(common.join("worktrees"))? {
+                    let dirs = GitDirs {
+                        common: common.clone(),
+                        admin: e?.path(),
+                    };
+                    if dirs.validate(wt).is_ok() {
+                        matches.push(dirs);
+                    }
+                }
+                if matches.len() != 1 {
+                    bail!("cannot identify the Git directory of {}", wt.display());
+                }
+                matches.remove(0)
+            }
+        };
+        g.worktrees.insert(wt.into(), dirs);
+        Ok(())
+    };
+    pin(&t.worktree, "worktree-git")?;
+    let id = t.id.clone();
+    for c in store.read(move |tx| store::candidates(tx, &id))? {
+        if c.created && !c.removed {
+            pin(&c.worktree, &format!("worktree-git-c{}", c.k))?;
+        }
+    }
+    Ok(())
 }
 
 /// Git for `task cleanup` when the frozen configuration cannot be read (EC-12): no trusted
@@ -591,13 +653,7 @@ pub fn create(
     )?;
     not_interrupted()?;
     // R46: per-task TEMP inside the worktree, invisible to Git (info/exclude of the common dir)
-    let w = Worktree::new(&g, &wt);
-    let common = g.run_str(
-        &w.loc,
-        true,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let excl = PathBuf::from(common.trim()).join("info").join("exclude");
+    let excl = g.common_dir(&repol)?.join("info").join("exclude");
     // M13-R2 test hook (STATUS O-39): the step after `git worktree add` fails the same way on
     // every Git version (a folder at `info/exclude` is refused before anything is created by
     // Git 2.43 and only warned about by 2.55)
@@ -678,7 +734,8 @@ pub fn create(
         )?;
     }
     // R35: protected baseline v1 — after the info/exclude line (R46), before any agent runs
-    let (_, protect, _) = super::runner::task_policy(&t, cfg)?;
+    let (mut g, protect, _) = super::runner::task_policy(&t, cfg)?;
+    record_worktree(store, &t, &mut g, &t.worktree, "worktree-git")?;
     super::protect::take_baseline(store, &t, &g, &protect, "v1 (task created)")?;
     not_interrupted()?;
     made.keep();

@@ -75,7 +75,7 @@ pub struct Manifest {
 }
 
 /// Whether `m` is a symbolic link, a junction or another reparse point (edge case 5).
-fn is_link(m: &std::fs::Metadata) -> bool {
+pub(super) fn is_link(m: &std::fs::Metadata) -> bool {
     m.file_type().is_symlink() || is_reparse_point(m)
 }
 

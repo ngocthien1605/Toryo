@@ -242,8 +242,9 @@ impl<'a> Engine<'a> {
         a: &AttemptRow,
         head: &str,
     ) -> Result<Option<(Boundary, verify::Checkout)>> {
-        let prepared = verify::boundary(&self.cfg)
-            .and_then(|b| verify::prepare(&self.g, t, &self.cfg, head, b).map(|c| (b, c)));
+        let prepared = verify::boundary(&self.cfg).and_then(|b| {
+            verify::prepare(self.store, &self.g, t, &self.cfg, head, b).map(|c| (b, c))
+        });
         match prepared {
             Ok(x) => Ok(Some(x)),
             // M11-R16 (X8): the class comes typed with the error, never from its text

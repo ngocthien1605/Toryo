@@ -425,6 +425,16 @@ impl<'a> Engine<'a> {
         crash_point("implement:before_partial_commit");
         let sha = wt.commit(&FailedTurn::message(t, a), &partial_trailers(t, a), false)?;
         crash_point("implement:after_partial_commit");
+        if let Some(reason) = crate::engine::recovery::check_fresh_commit(
+            wt,
+            &self.protect,
+            &t.branch,
+            a.git_head_before.as_deref(),
+            &sha,
+        )? {
+            self.escalate_attempt(a, "policy_violation".into(), reason)?;
+            return Ok(Flow::Next);
+        }
         let escalation = failed.escalation(&sha);
         // an escalation's reason is printed with its event
         if escalation.is_none() {
@@ -560,7 +570,7 @@ impl<'a> Engine<'a> {
         let paths = wt
             .changed_between(&from, &sha)?
             .into_iter()
-            .map(|(s, p)| format!("{s} {p}"))
+            .map(|c| format!("{} {}", c.status, c.path))
             .collect();
         Ok(Some(CommittedPartial { sha, paths }))
     }

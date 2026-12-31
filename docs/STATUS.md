@@ -101,14 +101,14 @@ later. Kinds: bug · gap · decision · machine (needs a check on the real machi
 
 | ID | What | Kind |
 |---|---|---|
-| O-34 | Review M4 (Git dir discovered from the worktree), M5 (inherited handles in the Low child), M6 (housekeeping in the Low tree), M7 (`tree_gone` not enforced; on Unix a killed toryo leaves an environment gate's process group running while the lock is free). | bug / gap |
+| O-34 | M4 and the M7 checkpoint race are fixed (T2 and T4 below). M5 inherited handles and M6 housekeeping in the Low tree remain open. M7 still lacks `tree_gone` enforcement. On Unix, killing Toryo can leave an environment gate running after the lock is released. | bug / gap |
 | O-35 | Review M10 (a gate decision lost in a crash window), M14 rest (`artifact_tampered` is not machine-caused), M15 (`events.jsonl` not synced), M16 (`--discard-partial` without the HEAD guard; `--keep-partial` starts at the attempt's commit since M13), M17 (manifest paths not validated). | bug |
 | O-36 | Review M20 (`m0-kit` on by default, CI runs no tests without it), M21 (agent-subprocess tests are Unix-only), T1 (test Git calls inherit the developer's global config), T2 (`stop took < 6s` has no margin), T5 rest. | gap |
 | O-37 | Review M22, M23, L22 and the M0 kit: `spike pipeline` verifies with `Boundary::None` whatever the floor says — never use it on a real repository. | gap |
 | O-38 | Review L2–L7, L9–L21, L23 (20 Low items; evidence in `REVIEW-2026-10-01-status.md`). | bug |
 | O-39 | Maintainability Mt1–Mt4: the structure of the review of 2026-10-23 is done (R23-25 to R23-38): `runner.rs` keeps the engine and its unit tests (about 2,400 lines), the stages are `runner/*.rs`; `store/`, `lock/`, `config/`, `team/` and `engine/commands.rs` (the library half of `engine_cli.rs`); one attempt closer, one lock wait, one gate name, one billing name. Left: test hooks honoured in release builds (`TORYO_TEST_*`; M12 adds `TORYO_GATE_HEARTBEAT_SECS`; M13 adds `TORYO_OEM_CODE_PAGE` — the OEM code page the gate-output decoder assumes —, `TORYO_TEST_INTERRUPT_AFTER_MS` — the process sends itself Ctrl+C —, the crash point `read_only:after_turn` of `TORYO_TEST_CRASH_AT` —, and, from the review fixes, `TORYO_TEST_FAIL_AT=create:after_worktree`: `task create` fails at the step after `git worktree add`; M17 adds `TORYO_TEST_INTERRUPT_AT=<point>[,<point>…]` — the process counts a Ctrl+C at a named point of the engine (`fanout:after_worktree`, `fanout:turns`, `fanout:stopping`), a second one ends it with 130 —, `TORYO_TEST_FAIL_AT=fanout:after_worktree`, and the crash points `red_green:*` and `fanout:*` of `TORYO_TEST_CRASH_AT`). | maintainability |
 | O-40 | `DIFF.patch` is not scanned for known secret values. | gap |
-| O-41 | M18 detection limits that protect less than one might expect (interpreter and `make` rules not applied inside a command string; a script behind `env`, `timeout`, `!`; `nmake /f`; `pwsh -EncodedCommand`; …). | gap |
+| O-41 | M18 detection limits that protect less than one might expect (interpreter and `make` rules not applied inside a command string; a script behind `env` or `timeout`; `nmake /f`; `pwsh -EncodedCommand`; …). | gap |
 | O-42 | M18 detection limits that protect more or stay silent (caps depth 6 / 4096 words / 32 folders are silent; here-document read as `sh` only; a fixed PATHEXT list). | gap |
 | O-43 | `checks::verify_commands` takes the `scripts/build.ps1` / `test.ps1` fallback from the worktree as it is (`toryo.yaml`-only mode, empty `commands.verify`). | gap |
 | O-44 | `verify::mutated` looks at tracked files only: an untracked `npm.cmd` left by one check gate would be found by a later `cmd` gate. | gap |
@@ -131,6 +131,20 @@ later. Kinds: bug · gap · decision · machine (needs a check on the real machi
 | N-10 | Tests and structure before more features: a fake agent CLI that runs on Windows (today every test that starts an agent process in a Job is Unix-only; M12-14 uses `toryo` itself as the failing CLI); property tests for `cmdline.rs`; `serde_yaml` is deprecated and the trust checks rest on it; six path normalisers with three case rules (the escalation classes are one enum and ride in the `Escalate` event, and a pending undo is a column, since R23-26, R23-35, R23-36); CI time (about 105 `git` processes per pipeline run). | gap |
 | N-23 | Review 2026-10-23, checked and **not** changed (so nobody reopens them): `start_at_anchor` treats an unreadable HEAD as "not at the anchor" (a policy escalation) on purpose — an agent that broke HEAD is a policy matter, an error would retry for ever; a stale `environment_waits` row is cleared by `verify_lock` at the start of every verify, before any environment lock; a stop row left unhandled by a crash is expired by the next owner's `claim_lock` (another generation), so it never stops a later run; a Codex turn whose process ran and then failed keeps its usage Unknown and reserved — R41; `toryo stop` decides from the recorded owner (N-22), so in the instant between an `acquire` taking the OS lock and recording itself it says "no owner" — as the old OS-lock probe did when it landed just before that `acquire`. | decided |
 | N-25 | M17 limits, by design: Toryo checks each candidate's own worktree, not a write into a sibling candidate's worktree (the agents' sandboxes — Claude `--add-dir`, Codex `workspace-write` — are the guard); red-green cannot run inside an environment gate (D365FO SysTest needs a deployed environment) or with `tool: xpp`; the winner's check gates run again in the task's Verifying (reusing the candidate's result would save one run); no fan-out of fix cycles; at most 4 candidates. | gap |
+
+### Trust boundary fixes from the 2026-11-05 review
+
+All eight regressions in `tests/review_2026_11_05.rs` run by default on Linux with the default features.
+
+| Finding | Resolution |
+|---|---|
+| T1 | The protected scan includes packed replace refs and ignores unrelated ref updates. |
+| T2 | Task and candidate creation record the Git directories. The scan protects the worktree pointer and uses the recorded directories after restart. |
+| T3 | A nested `.git` triggers a protected change. Checkpoints also reject new or updated gitlinks when submodules are disabled. |
+| T4 | Fresh checkpoints undergo the same parent and path checks as recovered commits. A safe soft reset preserves the rejected changes for inspection. |
+| T5 | The gate reader follows shell control words, `command`, `cmd if`, `cmd start` and PowerShell `-CommandWithArgs`. |
+| T6 | The reader handles shell `+` options, versioned interpreter names, additional valued options and `cmd /r`. |
+| T7 | Verify reads registered, hash-checked checkout records and validates the Git backlink for each slot. Cleanup derives the task folder from the frozen configuration. If that configuration is unavailable, the verify folder is left in place. |
 
 ## 5. Not in this milestone
 

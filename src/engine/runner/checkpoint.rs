@@ -114,6 +114,16 @@ impl<'a> Engine<'a> {
                 }
                 let sha = wt.commit(&format!("toryo({}): {stage}", t.id), &tr, no_change)?;
                 crash_point("checkpoint:after_commit");
+                if let Some(reason) = crate::engine::recovery::check_fresh_commit(
+                    &wt,
+                    &self.protect,
+                    &t.branch,
+                    a.git_head_before.as_deref(),
+                    &sha,
+                )? {
+                    self.escalate("policy_violation", reason)?;
+                    return Ok(Flow::Next);
+                }
                 (sha, if no_change { "no_change" } else { "normal" }, false)
             }
         };

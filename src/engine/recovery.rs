@@ -59,10 +59,18 @@ pub(super) fn foreign_commit(
             head_before.map(short).unwrap_or("not recorded")
         )));
     }
-    let bad: Vec<String> = wt
-        .changed_between(&parent, commit)?
+    let changes = wt.changed_between(&parent, commit)?;
+    if !protect.allow_submodules {
+        if let Some(c) = changes.iter().find(|c| c.gitlink) {
+            return Ok(Some(format!(
+                "it adds or updates a gitlink at {} while submodules are disabled",
+                c.path
+            )));
+        }
+    }
+    let bad: Vec<String> = changes
         .into_iter()
-        .map(|c| c.1)
+        .map(|c| c.path)
         .filter(|p| protect.violates(p))
         .collect();
     if bad.is_empty() {
@@ -73,6 +81,38 @@ pub(super) fn foreign_commit(
             protect.violation_words(&bad)
         )))
     }
+}
+
+/// Staging can race the status check. Validate the actual commit before any
+/// result is published, including partial work and candidate checkpoints.
+pub(super) fn check_fresh_commit(
+    wt: &Worktree,
+    protect: &Protected,
+    branch: &str,
+    before: Option<&str>,
+    commit: &str,
+) -> Result<Option<String>> {
+    let Some(why) = foreign_commit(wt, protect, before, commit)? else {
+        return Ok(None);
+    };
+    let mut reason = format!(
+        "policy_violation: checkpoint {} rejected ({why})",
+        short(commit)
+    );
+    if let Some(anchor) = before {
+        if wt.head()? == commit
+            && wt.head_ref()? == Some(format!("refs/heads/{branch}"))
+            && wt.contains(anchor)?
+            && wt.unfinished_operation()?.is_none()
+        {
+            wt.soft_reset(anchor)?;
+            reason.push_str(&format!(
+                "; soft reset to {}, changes kept in the worktree",
+                short(anchor)
+            ));
+        }
+    }
+    Ok(Some(reason))
 }
 
 /// How a read-only attempt that was `Running` when its owner died ends (M13-R4, X32): when the
@@ -767,7 +807,17 @@ impl<'a> Recovery<'a> {
                 t.id, a.stage, a.attempt
             )
         };
-        wt.commit(&message, &partial_trailers(t, a), false)
+        let sha = wt.commit(&message, &partial_trailers(t, a), false)?;
+        if let Some(reason) = check_fresh_commit(
+            wt,
+            self.protect,
+            &t.branch,
+            a.git_head_before.as_deref(),
+            &sha,
+        )? {
+            bail!("{reason}");
+        }
+        Ok(sha)
     }
 
     fn escalated_writing_attempt(&self, t: &TaskRow) -> Result<AttemptRow> {

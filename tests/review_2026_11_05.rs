@@ -2,10 +2,7 @@
 //! per suspected hole in the protected paths, the write fence, the protected-state scan, the
 //! export side of `verify.rs` and the M18 command-line rules.
 //!
-//! Every test here **fails on the code as it is** and is `#[ignore]`d so the suite stays green;
-//! run them with `cargo test --test review_2026_11_05 -- --ignored`. Each test names its finding
-//! (`T1` …) and says what it shows. A fix makes its test pass; the fix commit removes the
-//! `#[ignore]`. No file under `src/` was changed by the review.
+//! Run these regressions with `cargo test --locked --test review_2026_11_05`.
 
 mod common;
 
@@ -127,7 +124,6 @@ fn refusable(program: &str, a: &[&str], path: &str) -> Option<String> {
 /// `git log`/`git merge` of the task branch — sees the other commit. Toryo's own Git sets
 /// `GIT_NO_REPLACE_OBJECTS`, so only the humans and agents downstream are fooled.
 #[test]
-#[ignore = "T1: fails until packed replace refs are protected Git metadata (docs/REVIEW-2026-11-05.md)"]
 fn t1_a_packed_replace_ref_is_protected_git_metadata() {
     let d = tempfile::tempdir().unwrap();
     let (g, repo, wt) = repo_and_worktree(d.path());
@@ -165,7 +161,6 @@ fn t1_a_packed_replace_ref_is_protected_git_metadata() {
 /// Git directory is then never reported. (The verify checkout got R47 for this very pointer:
 /// Toryo never discovers from it. The task worktree still does, for every Git call.)
 #[test]
-#[ignore = "T2: fails until the worktree's .git pointer is protected state (docs/REVIEW-2026-11-05.md)"]
 fn t2_the_worktree_git_pointer_is_protected_state() {
     let d = tempfile::tempdir().unwrap();
     let (g, repo, wt) = repo_and_worktree(d.path());
@@ -206,7 +201,6 @@ fn t2_the_worktree_git_pointer_is_protected_state() {
 /// prompt, a reviewer that runs `git -C sub log`) runs it with the owner's rights, and
 /// `git add -A` turns `sub/` into a gitlink of the checkpoint.
 #[test]
-#[ignore = "T3: fails until nested .git entries are scanned (docs/REVIEW-2026-11-05.md)"]
 fn t3_a_nested_git_entry_is_scanned() {
     let d = tempfile::tempdir().unwrap();
     let (g, _repo, wt) = repo_and_worktree(d.path());
@@ -242,7 +236,6 @@ fn t3_a_nested_git_entry_is_scanned() {
 /// task worktree. The policy-checked checkpoint carries it.
 #[cfg(all(unix, feature = "m0-kit"))]
 #[test]
-#[ignore = "T4: fails until the checkpoint commit itself is checked (docs/REVIEW-2026-11-05.md)"]
 fn t4_the_checkpoint_commits_only_what_the_policy_saw() {
     use common::*;
     use serde_json::json;
@@ -314,7 +307,6 @@ fn t4_the_checkpoint_commits_only_what_the_policy_saw() {
 /// implementer writes the gate. (Wrappers such as `env`, `timeout`, `!` are O-41 and not
 /// repeated here.)
 #[test]
-#[ignore = "T5: fails until the M18 reader sees heads behind keywords and launchers (docs/REVIEW-2026-11-05.md)"]
 fn t5_shell_keywords_and_launchers_do_not_hide_an_entry_script() {
     let misses: Vec<String> = [
         refusable(
@@ -387,7 +379,6 @@ fn t5_shell_keywords_and_launchers_do_not_hide_an_entry_script() {
 /// `cmd /c` to `cmd.exe` but is not read as a command string. In every case the real script,
 /// when the base commit lacks it, is neither refused nor protected.
 #[test]
-#[ignore = "T6: fails until the interpreter rule reads these spellings (docs/REVIEW-2026-11-05.md)"]
 fn t6_option_and_interpreter_spellings_do_not_hide_an_entry_script() {
     let misses: Vec<String> = [
         refusable("bash", &["+o", "posix", "scripts/new.sh"], "scripts/new.sh"),
@@ -429,7 +420,6 @@ fn t6_option_and_interpreter_spellings_do_not_hide_an_entry_script() {
 /// owner's HEAD is detached. The same shape `task cleanup` had before R23-24.
 #[cfg(feature = "m0-kit")]
 #[test]
-#[ignore = "T7: fails until prepare() checks the recorded checkout (docs/REVIEW-2026-11-05.md)"]
 fn t7_a_forged_verify_record_cannot_point_verify_at_another_folder() {
     use common::*;
     use serde_json::json;
@@ -493,7 +483,6 @@ fn t7_a_forged_verify_record_cannot_point_verify_at_another_folder() {
 /// it with everything in it.
 #[cfg(feature = "m0-kit")]
 #[test]
-#[ignore = "T7: fails until verify::cleanup deletes only <verify_root>/<task> (docs/REVIEW-2026-11-05.md)"]
 fn t7_task_cleanup_deletes_only_the_tasks_own_verify_folder() {
     use common::*;
     use serde_json::json;

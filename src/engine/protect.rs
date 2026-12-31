@@ -4,7 +4,7 @@
 //! otherwise go unseen and be picked up by the next tool that loads it.
 //!
 //! - **What:** every file in the worktree that the policy protects (tracked, untracked or
-//!   ignored; `.git` and `.toryo-tmp` excluded), plus Git metadata outside it: the common
+//!   ignored; only the root `.toryo-tmp` excluded), plus Git metadata outside it: the common
 //!   `config`, `info/exclude`, `info/attributes`, `hooks/*`, and the worktree's
 //!   `config.worktree`. Links and junctions are never followed: one at a protected name —
 //!   `.claude -> docs/agent` included (EC-08) — is recorded as a link with its target.
@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use super::checks::Protected;
 use super::store::{self, Store, TaskRow};
 use super::task::sha256_hex;
-use crate::git::{GitCmd, Loc};
+use crate::git::{GitCmd, GitDirs, Loc};
 
 pub const REASON: &str = super::state::EscalationClass::ProtectedConfigChanged.as_str();
 pub const MAX_COPY: u64 = 1 << 20;
@@ -104,21 +104,13 @@ pub struct Scan {
 }
 
 /// Git metadata outside the worktree that tools read on their own.
-fn git_meta(g: &GitCmd, wt: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let loc = Loc::Discover(wt.to_path_buf());
-    let common = PathBuf::from(
-        g.run_str(
-            &loc,
-            true,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )?
-        .trim(),
-    );
-    let own = PathBuf::from(
-        g.run_str(&loc, true, &["rev-parse", "--absolute-git-dir"])?
-            .trim(),
-    );
+fn git_meta(dirs: &GitDirs, wt: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let common = &dirs.common;
+    let own = &dirs.admin;
     let mut v = vec![
+        (format!("{META}pointer"), wt.join(".git")),
+        (format!("{META}commondir"), own.join("commondir")),
+        (format!("{META}gitdir"), own.join("gitdir")),
         (format!("{META}config"), common.join("config")),
         (
             format!("{META}info/exclude"),
@@ -205,9 +197,13 @@ fn walk(
             .strip_prefix(root)
             .map(|r| r.display().to_string().replace('\\', "/"))
             .unwrap_or_default();
-        let name = e.file_name().to_string_lossy().to_string();
-        if name == ".git" || rel == ".toryo-tmp" {
+        if rel == ".git" || rel == ".toryo-tmp" {
             continue;
+        }
+        // Record even an empty nested .git directory. Walk its files too so
+        // a later hook or config change remains visible after acceptance.
+        if ft.is_dir() && e.file_name().eq_ignore_ascii_case(".git") {
+            out.push((rel.clone(), p.clone()));
         }
         if ft.is_symlink() {
             // junctions and symlinks are not followed; a link at a protected name (a
@@ -258,8 +254,9 @@ pub fn scan(g: &GitCmd, wt: &Path, protect: &Protected) -> Result<Scan> {
     SCANS.with(|n| n.set(n.get() + 1));
     let mut found = Vec::new();
     walk(wt, wt, protect, &mut found)?;
+    let loc = g.worktree_loc(wt);
     let tracked: BTreeSet<String> = {
-        let out = g.run(&Loc::Discover(wt.to_path_buf()), true, &["ls-files", "-z"])?;
+        let out = g.run(&loc, true, &["ls-files", "-z"])?;
         out.split(|b| *b == 0)
             .filter(|s| !s.is_empty())
             .map(|s| String::from_utf8_lossy(s).to_string())
@@ -283,11 +280,15 @@ pub fn scan(g: &GitCmd, wt: &Path, protect: &Protected) -> Result<Scan> {
             ),
         );
     }
-    for (k, p) in git_meta(g, wt)? {
+    let dirs = match g.worktrees.get(wt) {
+        Some(dirs) => dirs.clone(),
+        None => GitDirs::discover(g, &loc, &loc)?,
+    };
+    for (k, p) in git_meta(&dirs, wt)? {
         // (M12-02 review) `is_file()` is false on any error: a Git folder that cannot be
         // listed would hide its `info/exclude`. Only "not there" (or not a file) is quiet.
-        let is_file = match std::fs::metadata(&p) {
-            Ok(m) => m.is_file(),
+        let is_file = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m.is_file() || m.file_type().is_symlink(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(unreadable(&p, "read", &e)),
         };
@@ -307,6 +308,34 @@ pub fn scan(g: &GitCmd, wt: &Path, protect: &Protected) -> Result<Scan> {
                 ),
             );
         }
+    }
+    // Loose refs have real paths and baseline copies. Also enumerate refs via
+    // Git so packed refs (and reftables) are covered without treating a routine
+    // branch update or repack as a protected change.
+    let refs = g.run_str(
+        &loc,
+        true,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(refname)",
+            "refs/replace/",
+        ],
+    )?;
+    for line in refs.lines() {
+        let (oid, name) = line.split_once(' ').context("invalid replace ref")?;
+        let bytes = format!("{oid}\n");
+        entries.entry(format!("{META}{name}")).or_insert_with(|| {
+            (
+                PathBuf::new(),
+                PEntry {
+                    size: bytes.len() as u64,
+                    sha256: sha256_hex(bytes.as_bytes()),
+                    tracked: false,
+                    copy: false,
+                    link: None,
+                },
+            )
+        });
     }
     Ok(Scan { entries })
 }
@@ -382,7 +411,7 @@ fn unchanged_since_base(
     {
         return false;
     }
-    let loc = Loc::Discover(wt.to_path_buf());
+    let loc = g.worktree_loc(wt);
     let object = format!("{base_commit}:{rel}");
     let object = object.as_str();
     [
@@ -563,6 +592,10 @@ pub fn render_changes(
             }
         };
         let b = after.unwrap_or_else(|| empty.clone());
+        if !std::fs::symlink_metadata(&b).is_ok_and(|m| m.is_file()) {
+            s.push_str("(no regular file to compare)\n\n");
+            continue;
+        }
         let out = g.output(
             &Loc::Discover(t.artifacts()),
             true,

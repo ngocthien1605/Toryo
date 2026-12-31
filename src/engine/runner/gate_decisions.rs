@@ -81,7 +81,8 @@ fn approve_as(
             }
         }
         GateKind::Final => {
-            let g = task_git(&frozen_config(t)?, &t.repo)?;
+            let mut g = task_git(&frozen_config(t)?, &t.repo)?;
+            crate::engine::task::pin_worktrees(store, t, &mut g)?;
             if let Some(reason) = approval_mismatch(&g, t, &gate.subject)? {
                 withdraw_final(
                     store,

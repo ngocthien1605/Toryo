@@ -2200,3 +2200,35 @@ fn m13_r7_discard_partial_never_resets_another_branch() {
     );
     assert_eq!(task(&env, id).state, St::Escalated, "{err}");
 }
+
+/// A gitlink can be staged without a .gitmodules file or a nested .git entry
+/// for the filesystem scan to see.
+#[test]
+fn a_checkpoint_refuses_a_gitlink_staged_directly_in_the_index() {
+    let env = setup("codex-openai");
+    create(&env, "LINK");
+    let (w, began, _) = crash_in_checkpointing(&env, "LINK");
+    git(&w, &["reset", "-q", "--soft", &began]);
+    std::fs::create_dir_all(w.join("vendor/lib")).unwrap();
+    git(
+        &w,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000",
+            &began,
+            "vendor/lib",
+        ],
+    );
+    let s = agents_that_finish(&env, "link.json");
+    let (code, err) = toryo(&env, &["resume", "LINK", "--yes", "--fake-agents", &s], &[]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(task(&env, "LINK").state, St::Escalated, "{err}");
+    let why = reason(&env, "LINK");
+    assert!(
+        why.starts_with("policy_violation:") && why.contains("gitlink at vendor/lib"),
+        "{why}"
+    );
+    assert_eq!(rev(&w, "HEAD"), began);
+}

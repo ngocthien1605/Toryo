@@ -16,7 +16,7 @@ use toryo::engine::flight::{EngineEvent, Recorder};
 use toryo::engine::lock::{self, StopOutcome, TaskLock};
 use toryo::engine::recovery::Recovery;
 use toryo::engine::runner::{
-    approve_now, next_action, reject_now, task_policy, write_summary, Engine, RunEnd, RunOptions,
+    approve_now, next_action, reject_now, stored_policy, write_summary, Engine, RunEnd, RunOptions,
 };
 use toryo::engine::snapshot;
 use toryo::engine::store::{self, Store, TaskRow};
@@ -406,7 +406,7 @@ fn drive_inner(
     // recovery launches no agent: it needs neither the hub nor the R51 check
     let t = get(store, &lock.task)?;
     let cfg = frozen_config(&t)?;
-    let (g, protect, _) = task_policy(&t, &cfg)?;
+    let (g, protect, _) = stored_policy(store, &t, &cfg)?;
     let recovery = Recovery {
         store,
         g: &g,
@@ -570,14 +570,14 @@ pub fn task(cli: &Cli, cmd: &TaskCmd) -> Result<i32> {
             // M17-B10 (AC-23, X44): and the candidate worktrees the store recorded
             let candidates =
                 toryo::engine::commands::cleanup_candidates_confined(&st, &t, cfg.as_ref())?;
-            let g = match &cfg {
+            let mut g = match &cfg {
                 Some(c) => task::task_git(c, &t.repo)?,
                 None => task::cleanup_git(&t.repo)?,
             };
             // M12-12 (a): what cleanup deletes cannot be had back — say what, and ask for --force
             if !*force {
                 // M13-07: a cleanup that cannot look does not delete
-                let lost = match cleanup_would_lose(&g, &t).and_then(|mut l| {
+                let lost = match task::pin_worktrees(&st, &t, &mut g).and_then(|_| cleanup_would_lose(&g, &t)).and_then(|mut l| {
                     l.extend(toryo::engine::commands::candidates_would_lose(
                         &g,
                         &candidates,
@@ -1661,7 +1661,8 @@ pub fn partial(cmd: &PartialCmd) -> Result<i32> {
             let (_, rel, _) = st.call(move |tx| store::artifact(tx, &sid))?;
             let dir = t.run_store.join(rel);
             let cfg = frozen_config(&t)?;
-            let g = task::task_git(&cfg, &t.repo)?;
+            let mut g = task::task_git(&cfg, &t.repo)?;
+            task::pin_worktrees(&st, &t, &mut g)?;
             let m = snapshot::export(&Worktree::new(&g, &t.worktree), &dir, into)?;
             toryo::errln!(
                 "{}: {} entries of {} restored into {} (a detached worktree at {}; remove it with `git worktree remove`)",
