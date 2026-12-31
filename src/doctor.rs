@@ -9,9 +9,10 @@ use anyhow::Result;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agents::claude::LaunchMode;
 use crate::config::{
     data_dir, expand_machine_vars, expand_vars, resolve_profile_secrets, Billing, Effective,
-    Origin, ProfileKind,
+    Origin, Profile, ProfileKind,
 };
 use crate::evidence::{self as results, evidence_status, run_version, EvidenceStatus};
 use crate::git::{GitCmd, Loc};
@@ -618,6 +619,7 @@ pub fn run(
     json: bool,
     config_source: &str,
     config_variable: Option<&Path>,
+    claude_mode: LaunchMode,
 ) -> Result<i32> {
     let mut r = Report::default();
     r.add(
@@ -829,8 +831,9 @@ pub fn run(
                 profile_evidence(
                     &mut r,
                     &records,
-                    "claude-isolation",
                     name,
+                    p,
+                    claude_mode,
                     current.as_deref(),
                     &area,
                     "launch-mode isolation (R44b); run `toryo doctor --canaries`",
@@ -864,8 +867,9 @@ pub fn run(
                 profile_evidence(
                     &mut r,
                     &records,
-                    "codex-canary",
                     name,
+                    p,
+                    claude_mode,
                     current.as_deref(),
                     &area,
                     "sandbox canary (R18/R27); run `toryo doctor --canaries` — profile is UNUSABLE until it passes",
@@ -922,9 +926,9 @@ pub fn run(
     match evidence_status(
         &records,
         "git-canary",
-        "",
         "git",
         results::git_version().as_deref(),
+        None,
     ) {
         st @ EvidenceStatus::Stale { .. } => r.add(
             Level::Warn,
@@ -1130,18 +1134,20 @@ fn verify_root_check(r: &mut Report, cfg: &Effective) {
     }
 }
 
-/// R51: a profile's isolation canary must have passed for the CLI version installed now.
+/// R51: use the same profile, mode and CLI version checks as the run gate.
 #[allow(clippy::too_many_arguments)]
 fn profile_evidence(
     r: &mut Report,
     records: &[Value],
-    spike: &str,
-    profile: &str,
+    name: &str,
+    profile: &Profile,
+    claude_mode: LaunchMode,
     current: Option<&str>,
     area: &str,
     hint: &str,
 ) {
-    let st = evidence_status(records, spike, profile, profile, current);
+    let spike = results::canary_spike(profile.kind);
+    let st = evidence_status(records, spike, name, current, Some((profile, claude_mode)));
     match &st {
         EvidenceStatus::Verified { .. } => r.add(
             Level::Ok,

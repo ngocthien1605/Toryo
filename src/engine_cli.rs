@@ -53,7 +53,7 @@ pub struct DriveArgs {
     /// R49: escalate instead of switching implementer when it is out of quota
     #[arg(long)]
     no_fallback: bool,
-    /// R51: run even if a profile's canary did not pass for its installed CLI version
+    /// R51: run even if a profile's canary did not pass for the current settings and CLI version
     #[arg(long)]
     accept_unverified: bool,
     /// Scripted agents instead of the real CLIs (tests / demos; plan §6.4)
@@ -262,8 +262,8 @@ fn hub_for(store: &Store, t: &TaskRow, d: &DriveArgs) -> Result<AgentHub> {
     ps.extend(candidates.iter().map(String::as_str));
     ps.retain(|p| real(p));
     if !ps.is_empty() {
-        // R51: isolation evidence must match the CLI versions installed now
-        let mut bad = toryo::evidence::unverified_profiles(&cfg, &ps)?;
+        // R51: isolation evidence must match the current settings and CLI versions
+        let mut bad = toryo::evidence::unverified_profiles(&cfg, &ps, LaunchMode::Restricted)?;
         let imps: Vec<&str> = t
             .implementers
             .iter()

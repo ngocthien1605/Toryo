@@ -997,6 +997,25 @@ fn version_bound_evidence() {
     let last = recs_last(&env);
     assert_eq!(last["cli_versions"]["codex-foundry"], "0.200.0", "{last}");
 
+    // The same CLI version with a different sandbox needs fresh evidence.
+    let machine = env.root.join("machine.yaml");
+    let original = std::fs::read_to_string(&machine).unwrap();
+    std::fs::write(&machine, original.replace("unelevated", "elevated")).unwrap();
+    let (code, err) = run(&["V-sandbox"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("codex-foundry: codex-canary") && err.contains("profile settings"),
+        "{err}"
+    );
+    assert!(!err.contains("claude-max:"), "{err}");
+    let (code, out, _) = toryo(&env, &["doctor"]);
+    assert_eq!(code, 1);
+    assert!(
+        out.contains("profile settings") && out.contains("R51: unverified"),
+        "{out}"
+    );
+    std::fs::write(&machine, original).unwrap();
+
     // 4. the Codex CLI is upgraded: its evidence is stale
     let cfg = std::fs::read_to_string(env.root.join("machine.yaml"))
         .unwrap()

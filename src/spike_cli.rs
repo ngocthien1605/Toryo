@@ -630,12 +630,12 @@ pub fn spike(cli: &Cli, cmd: &SpikeCmd) -> Result<i32> {
                 .unwrap_or_else(|| role("reviewer", &cp));
             let model = |r: &str| cfg.repo.roles.get(r).and_then(|x| x.model.clone());
             preflight(&cfg, &[&cp, &xp, &rp])?;
-            // R51: isolation evidence must match the CLI versions installed now
+            // R51: isolation evidence must match the current settings and CLI versions
             let unverified = |p: &[&str]| -> Result<Vec<(String, String)>> {
                 if fake {
                     Ok(vec![])
                 } else {
-                    toryo::evidence::unverified_profiles(&cfg, p)
+                    toryo::evidence::unverified_profiles(&cfg, p, *mode)
                 }
             };
             let bad = unverified(&[&cp, &xp, &rp])?;

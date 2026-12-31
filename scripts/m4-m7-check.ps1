@@ -45,7 +45,6 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $toryo = (Resolve-Path (Join-Path $PSScriptRoot '..\bin\toryo.exe')).Path
-$env:TORYO_CONFIG = $Config
 $dataDir = if ($env:TORYO_DATA_DIR) { $env:TORYO_DATA_DIR } else { Join-Path $env:LOCALAPPDATA 'toryo' }
 # scratch files and the log live in the toryo data dir, next to the run store
 $scratch = Join-Path $dataDir "m4-m7-check/$Task"
@@ -60,12 +59,12 @@ function Get-Line($x) {
 }
 function T {
     # run toryo, stream its output, keep it in the log; returns the exit code
-    & $toryo @args 2>&1 | ForEach-Object { Get-Line $_ } | Tee-Object -FilePath $log -Append | Out-Host
+    & $toryo --config $Config @args 2>&1 | ForEach-Object { Get-Line $_ } | Tee-Object -FilePath $log -Append | Out-Host
     return $LASTEXITCODE
 }
 function TOut {
     # run toryo and return its combined output as one string
-    (& $toryo @args 2>&1 | ForEach-Object { Get-Line $_ }) -join "`n"
+    (& $toryo --config $Config @args 2>&1 | ForEach-Object { Get-Line $_ }) -join "`n"
 }
 function Check([string]$name, [bool]$ok, [string]$detail = '') {
     $checks.Add([pscustomobject]@{ Check = $name; Result = $(if ($ok) { 'PASS' } else { 'FAIL' }); Detail = $detail })

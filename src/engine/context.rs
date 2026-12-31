@@ -311,9 +311,14 @@ fn disp(p: &Path) -> String {
 /// Check the directory before enumerating it. Each file is checked again when read.
 fn policy_files(repo: &Path, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(repo_context_path(repo, dir)?)? {
+    let entries = match repo_context_path(repo, dir).and_then(std::fs::read_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(files),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
         let path = dir.join(entry?.file_name());
-        if path.extension().is_some_and(|x| x == "md") && path.is_file() {
+        if path.extension().is_some_and(|x| x == "md") && path.metadata()?.is_file() {
             files.push(path);
         }
     }
@@ -327,14 +332,10 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
     let mut skipped = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     let pol = req.repo.join(".toryo").join("context");
-    let policy = match policy_files(&req.repo, &pol) {
-        Ok(files) => files,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => {
-            unreadable.push(format!("{}: {e}", pol.display()));
-            Vec::new()
-        }
-    };
+    let policy = policy_files(&req.repo, &pol);
+    if let Err(e) = &policy {
+        unreadable.push(format!("{}: {e}", pol.display()));
+    }
     let mut add =
         |n: u8,
          label: &str,
@@ -390,10 +391,10 @@ pub fn assemble(req: &Request) -> Result<Assembled> {
             &mut skipped,
         );
     }
-    if policy.is_empty() {
+    if policy.as_ref().is_ok_and(Vec::is_empty) {
         skipped.push(format!("3: {}", disp(&pol.join("*.md"))));
     }
-    for p in &policy {
+    for p in policy.iter().flatten() {
         let name = p
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1087,6 +1088,35 @@ mod tests {
             }),
             ..req(repo, kind, role)
         }
+    }
+
+    #[test]
+    fn a_missing_policy_directory_is_optional_but_an_unlistable_one_blocks_the_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let r = req(d.path(), ProfileKind::Codex, Role::Planner);
+        let dir = d.path().join(".toryo").join("context");
+        std::fs::create_dir(dir.parent().unwrap()).unwrap();
+        let missing = assemble(&r).unwrap();
+        assert!(missing.unreadable.is_empty());
+        assert!(missing.skipped.iter().any(|s| s.starts_with("3: ")));
+
+        // A regular file in the directory's place makes read_dir fail even as root.
+        std::fs::write(&dir, "not a directory").unwrap();
+        let blocked = assemble(&r).unwrap();
+        assert!(blocked.unreadable.iter().any(|e| e.contains(&disp(&dir))));
+        assert!(describe(&blocked).contains(CONTEXT_UNREADABLE));
+        assert!(!blocked.skipped.iter().any(|s| s.starts_with("3: ")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_entry_with_unreadable_metadata_blocks_the_turn() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join(".toryo/context");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("loop.md", dir.join("loop.md")).unwrap();
+        let c = assemble(&req(d.path(), ProfileKind::Claude, Role::Planner)).unwrap();
+        assert!(c.unreadable.iter().any(|e| e.contains(&disp(&dir))));
     }
 
     #[test]

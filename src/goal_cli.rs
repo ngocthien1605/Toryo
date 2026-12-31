@@ -56,7 +56,7 @@ pub enum GoalCmd {
         /// checked-out branch — as `task create`)
         #[arg(long)]
         base: Option<String>,
-        /// R51: split even if the profile's canary did not pass for its installed CLI version
+        /// R51: split even if the profile's canary did not pass for the current settings and CLI version
         #[arg(long)]
         accept_unverified: bool,
         /// Scripted agents instead of the real CLIs (tests / demos; the `planner` turns)
@@ -305,7 +305,7 @@ fn split(cli: &Cli, s: &Split) -> Result<i32> {
     let hub = AgentHub::new(&cfg, LaunchMode::Restricted, s.fake_agents)?;
     if !hub.fakes(&profile) {
         // R51: the profile's isolation evidence matches the CLI installed now
-        let bad = toryo::evidence::unverified_profiles(&cfg, &[&profile])?;
+        let bad = toryo::evidence::unverified_profiles(&cfg, &[&profile], LaunchMode::Restricted)?;
         if !bad.is_empty() {
             let list = bad
                 .iter()

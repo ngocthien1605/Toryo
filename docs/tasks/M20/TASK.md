@@ -2,9 +2,9 @@
 
 ## Why
 
-In the M19 manual checks of 2026-12-15 (`docs/M19-MANUAL-CHECKS.md`, check 4), `--seat planner=codex-openai`
-failed. Codex sends `--output-schema` as an OpenAI **strict** structured-output schema, and the API refused it with
-HTTP 400. The reason is that strict mode needs, in **every** object of the schema:
+On 2026-12-15, `--seat planner=codex-openai` failed during a variant of check 4 in the
+[M19 manual checklist](../../M19-NOTES.md). Codex sends `--output-schema` as an OpenAI **strict**
+structured-output schema, and the API refused it with HTTP 400. The reason is that strict mode needs, in **every** object of the schema:
 - `"additionalProperties": false`;
 - every key of `properties` listed in `required`.
 
